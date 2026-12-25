@@ -42,6 +42,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let monitors = backend::snapshot()?;
+    if cli.get(1).map(String::as_str)==Some("preview-config") {
+        if cli.len()!=3 {return Err("Usage: hyprmc preview-config lua|conf".into());}
+        print!("{}",backend::render_config(&monitors,&cli[2])?);
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("preview-rules") {
         for m in monitors.iter().filter(|m| !m.disabled) { println!("{}", backend::lua_rule(m)?); }
         return Ok(());
