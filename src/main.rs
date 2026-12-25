@@ -25,6 +25,15 @@ impl Monitor {
     }
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let cli: Vec<String> = std::env::args().collect();
+    if cli.get(1).map(String::as_str) == Some("position-worker") {
+        if cli.len()!=4 { return Err("Invalid worker arguments".into()); }
+        return Ok(backend::position_worker(&cli[2], &cli[3])?);
+    }
+    if cli.get(1).map(String::as_str) == Some("test-position") {
+        if cli.len()!=5 { return Err("Usage: hyprmc test-position OUTPUT X Y".into()); }
+        return Ok(backend::test_position(&cli[2],cli[3].parse()?,cli[4].parse()?)?);
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("inspect")) {
         let path = args.next().ok_or("Usage: hyprmc inspect <config-file>")?;
