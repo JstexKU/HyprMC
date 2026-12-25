@@ -208,13 +208,16 @@ pub fn launch(monitors: Vec<Monitor>) {
                 let (done_tx,done_rx)=std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let mut line=String::new();
-                    let ready=std::io::BufReader::new(output).read_line(&mut line).is_ok() && line.trim()=="READY";
+                    let mut reader=std::io::BufReader::new(output);
+                    let ready=reader.read_line(&mut line).is_ok() && line.trim()=="READY";
                     if ready {
-                        let _=ready_tx.send(());
-                        if decision_rx.recv_timeout(std::time::Duration::from_secs(14)).unwrap_or(false) {let _=writeln!(input,"KEEP");}
+                        let _=ready_tx.send(std::time::Instant::now());
+                        if decision_rx.recv().unwrap_or(false) {let _=writeln!(input,"KEEP"); let _=input.flush();}
                     }
                     drop(input);
-                    let result=child.wait_with_output().map(|o|if o.status.success(){Ok(())}else{Err(String::from_utf8_lossy(&o.stderr).into_owned())}).unwrap_or_else(|e|Err(e.to_string()));
+                    let mut outcome=String::new();
+                    let _=reader.read_line(&mut outcome);
+                    let result=child.wait_with_output().map(|o|if o.status.success(){Ok(outcome.trim().to_owned())}else{Err(String::from_utf8_lossy(&o.stderr).into_owned())}).unwrap_or_else(|e|Err(e.to_string()));
                     let _=done_tx.send(result);
                 });
                 root.set_sensitive(false); status.set_text("Applying temporary settings…");
@@ -238,12 +241,12 @@ pub fn launch(monitors: Vec<Monitor>) {
                                 drop(current);refresh();canvas.queue_draw();
                             },Err(e)=>{status.set_text(&format!("Refresh failed: {e}"));return gtk::glib::ControlFlow::Break;}
                         }
-                        status.set_text(&match result{Ok(())=>"Runtime settings synchronized".into(),Err(e)=>e});
+                        status.set_text(&match result{Ok(outcome)=>match outcome.as_str(){"KEPT"=>"Changes kept for this session".into(),"REVERTED"=>"Previous settings restored".into(),_=>"No changes".into()},Err(e)=>e});
                         return gtk::glib::ControlFlow::Break;
                     }
-                    if ready_rx.try_recv().is_ok(){started=Some(std::time::Instant::now());dialog.present();}
+                    if let Ok(t)=ready_rx.try_recv(){started=Some(t);dialog.present();}
                     if let Some(t)=started {
-                        let remaining=14u64.saturating_sub(t.elapsed().as_secs());
+                        let remaining=15u64.saturating_sub(t.elapsed().as_secs());
                         countdown.set_text(&format!("Reverting automatically in {remaining} seconds"));
                         if remaining==0 {if let Some(tx)=decision.borrow_mut().take(){let _=tx.send(false);}dialog.hide();}
                     }
