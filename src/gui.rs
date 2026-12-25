@@ -192,7 +192,15 @@ pub fn launch(monitors: Vec<Monitor>) {
         apply.add_css_class("suggested-action");
         let warning=gtk::Label::new(None);
         warning.set_wrap(true); warning.set_xalign(0.0); warning.add_css_class("warning");
-        root.append(&warning);
+        warning.set_margin_top(6); warning.set_margin_bottom(6);
+        warning.set_margin_start(12); warning.set_margin_end(12);
+        let warning_bar=gtk::Box::new(gtk::Orientation::Horizontal,8);
+        warning_bar.add_css_class("card");
+        let warning_icon=gtk::Image::from_icon_name("dialog-warning-symbolic");
+        warning_icon.add_css_class("warning"); warning_icon.set_margin_start(12);
+        warning_bar.append(&warning_icon); warning_bar.append(&warning);
+        warning_bar.set_visible(false);
+        root.append(&warning_bar);
         footer.append(&status); footer.append(&reset); footer.append(&apply); root.append(&footer);
         {
             let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
@@ -255,6 +263,7 @@ pub fn launch(monitors: Vec<Monitor>) {
                                 drop(current);refresh();canvas.queue_draw();
                             },Err(e)=>{status.set_text(&format!("Refresh failed: {e}"));return gtk::glib::ControlFlow::Break;}
                         }
+                        if result.is_err(){status.add_css_class("error");}else{status.remove_css_class("error");}
                         status.set_text(&match result{Ok(outcome)=>match outcome.as_str(){"KEPT"=>"Changes kept for this session".into(),"REVERTED"=>"Previous settings restored".into(),_=>"No changes".into()},Err(e)=>e});
                         return gtk::glib::ControlFlow::Break;
                     }
@@ -270,15 +279,15 @@ pub fn launch(monitors: Vec<Monitor>) {
         }
         {
             let data=monitors.clone(); let baseline=baseline.clone();
-            let apply=apply.downgrade(); let reset=reset.downgrade(); let warning=warning.downgrade();
+            let apply=apply.downgrade(); let reset=reset.downgrade(); let warning=warning.downgrade(); let warning_bar=warning_bar.downgrade();
             let mut last_scan=std::time::Instant::now()-std::time::Duration::from_secs(2);
             let mut conflicts=Vec::new();
             gtk::glib::timeout_add_local(std::time::Duration::from_millis(200),move || {
                 let (Some(apply),Some(reset),Some(warning))=(apply.upgrade(),reset.upgrade(),warning.upgrade()) else {return gtk::glib::ControlFlow::Break;};
                 if last_scan.elapsed()>=std::time::Duration::from_secs(1) {
                     conflicts=crate::backend::conflicting_managers(); last_scan=std::time::Instant::now();
-                    warning.set_visible(!conflicts.is_empty());
-                    warning.set_text(&format!("Conflicting display manager: {}. Pause or stop it before applying.",conflicts.join(", ")));
+                    if let Some(bar)=warning_bar.upgrade(){bar.set_visible(!conflicts.is_empty());}
+                    warning.set_markup(&format!("<b>Conflicting display manager: {}</b>\nPause or stop it before applying.",gtk::glib::markup_escape_text(&conflicts.join(", "))));
                 }
                 let dirty=serde_json::to_string(&*data.borrow()).map(|v|v!=*baseline.borrow()).unwrap_or(false);
                 apply.set_sensitive(dirty && conflicts.is_empty());
