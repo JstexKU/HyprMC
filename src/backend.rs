@@ -2,7 +2,7 @@
 use crate::Monitor;
 use std::process::Command;
 
-pub(crate) fn lua_rule(m: &Monitor) -> Result<String, String> {
+fn nominal_mode(m: &Monitor) -> Result<&str, String> {
     if m.disabled || m.name.is_empty() || !m.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err("Unsupported output".into());
     }
@@ -14,7 +14,11 @@ pub(crate) fn lua_rule(m: &Monitor) -> Result<String, String> {
         size == format!("{}x{}", m.width, m.height) &&
             hz.trim_end_matches("Hz").parse::<f64>().is_ok_and(|v| (v-m.refresh_rate).abs()<0.02)
     });
-    let nominal = supported.ok_or("Mode not advertised by output")?.trim_end_matches("Hz");
+    Ok(supported.ok_or("Mode not advertised by output")?.trim_end_matches("Hz"))
+}
+
+pub(crate) fn lua_rule(m: &Monitor) -> Result<String, String> {
+    let nominal=nominal_mode(m)?;
     Ok(format!("hl.monitor({{output = \"{}\", mode = \"{}\", position = \"{}x{}\", scale = {}, transform = {}}})",
         m.name,nominal,m.x,m.y,m.scale,m.transform))
 }
@@ -152,4 +156,32 @@ fn verify_geometry(desired: &[Monitor]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn render_config(monitors: &[Monitor], format: &str) -> Result<String, String> {
+    if !matches!(format, "lua" | "conf") { return Err("Expected lua or conf".into()); }
+    let mut out=String::from("--");
+    if format=="conf" {out="#".into();}
+    out.push_str(" HyprMC generated geometry preview; review before importing.\n");
+    for m in monitors.iter().filter(|m| !m.disabled) {
+        let mode=nominal_mode(m)?;
+        let rule=if format=="lua" {lua_rule(m)?} else {
+            format!("monitor = {}, {}, {}x{}, {}, transform, {}",m.name,mode,m.x,m.y,m.scale,m.transform)
+        };
+        out.push_str(&rule);out.push('\n');
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    #[test]
+    fn export_portrait() {
+        let m:Monitor=serde_json::from_str(r#"{"name":"DP-2","description":"Test","width":1920,"height":1080,"x":2560,"y":-480,"scale":1,"transform":3,"refreshRate":164.996,"availableModes":["1920x1080@165.00Hz"],"disabled":false}"#).unwrap();
+        let monitors=vec![m];
+        assert!(render_config(&monitors,"lua").unwrap().contains("transform = 3"));
+        assert!(render_config(&monitors,"conf").unwrap().contains("monitor = DP-2, 1920x1080@165.00, 2560x-480, 1, transform, 3"));
+        assert!(render_config(&monitors,"invalid").is_err());
+    }
 }
