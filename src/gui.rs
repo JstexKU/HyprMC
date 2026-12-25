@@ -453,6 +453,9 @@ fn configuration_workspace() -> gtk::Box {
     let stack=gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_titled(&configuration_page(),Some("inspector"),"Inspector");
     stack.add_titled(&backups_page(),Some("backups"),"Backups");
+    let (archives,refresh_archives)=archives_page();
+    stack.add_titled(&archives,Some("archives"),"Archives");
+    stack.connect_visible_child_name_notify(move |s|{if s.visible_child_name().as_deref()==Some("archives"){refresh_archives();}});
     let export=gtk::Box::new(gtk::Orientation::Vertical,12);
     export.set_margin_top(16); export.set_margin_bottom(16);
     export.set_margin_start(20); export.set_margin_end(20);
@@ -648,4 +651,56 @@ fn backups_page() -> gtk::Box {
         });dialog.present();
     });}
     refresh();page
+}
+
+fn archives_page()->(gtk::Box,Rc<dyn Fn()>){
+    let page=gtk::Box::new(gtk::Orientation::Vertical,8);
+    page.set_margin_top(16);page.set_margin_bottom(16);page.set_margin_start(16);page.set_margin_end(16);
+    let status=gtk::Label::new(None);status.set_wrap(true);status.set_xalign(0.0);page.append(&status);
+    let list=gtk::ListBox::new();list.set_selection_mode(gtk::SelectionMode::Single);
+    let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&list).build();page.append(&scroll);
+    let paths=Rc::new(RefCell::new(Vec::<std::path::PathBuf>::new()));
+    let refresh:Rc<dyn Fn()>={let paths=paths.clone();let list=list.clone();let status=status.clone();Rc::new(move ||{
+        while let Some(c)=list.first_child(){list.remove(&c);}
+        paths.borrow_mut().clear();
+        let result=(||->std::io::Result<Vec<std::path::PathBuf>>{
+            let dir=crate::backup::directory()?.join("archives");
+            let entries=match std::fs::read_dir(dir){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(vec![]),Err(e)=>return Err(e)};
+            let mut files=Vec::new();
+            for e in entries{let e=e?;if e.file_type()?.is_file() && e.file_name().to_string_lossy().ends_with(".tar.gz"){files.push(e.path());}}
+            files.sort();files.reverse();Ok(files)
+        })();
+        match result{Ok(files)=>{
+            status.set_text(&format!("{} configuration archives",files.len()));
+            for p in &files{
+                let label=gtk::Label::new(Some(&format!("{}\n{} bytes",p.file_name().unwrap_or_default().to_string_lossy(),std::fs::metadata(p).map(|m|m.len()).unwrap_or(0))));
+                label.set_xalign(0.0);label.set_wrap(true);label.set_wrap_mode(gtk::pango::WrapMode::WordChar);label.set_margin_top(8);label.set_margin_bottom(8);list.append(&label);
+            }*paths.borrow_mut()=files;
+        },Err(e)=>status.set_text(&e.to_string())}
+    })};
+    let actions=gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).min_children_per_line(1).max_children_per_line(3).column_spacing(8).row_spacing(4).build();
+    let reload=gtk::Button::with_label("Refresh");let view=gtk::Button::with_label("View contents…");let delete=gtk::Button::with_label("Delete archive…");delete.add_css_class("destructive-action");
+    for b in [&reload,&view,&delete]{actions.insert(b,-1);}page.append(&actions);
+    {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
+    {let paths=paths.clone();let list=list.clone();let status=status.clone();view.connect_clicked(move |b|{
+        let Some(p)=list.selected_row().and_then(|r|paths.borrow().get(r.index() as usize).cloned())else{status.set_text("Select an archive first");return;};
+        let dialog=gtk::Dialog::builder().title("Archive contents").modal(true).default_width(650).default_height(420).build();
+        if let Some(parent)=b.root().and_then(|r|r.downcast::<gtk::Window>().ok()){dialog.set_transient_for(Some(&parent));}
+        dialog.add_button("Close",gtk::ResponseType::Close);dialog.connect_response(|d,_|d.close());
+        let text=gtk::TextView::new();text.set_editable(false);text.set_monospace(true);text.buffer().set_text("Reading archive…");
+        dialog.content_area().append(&gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&text).build());
+        let (tx,rx)=std::sync::mpsc::channel();
+        std::thread::spawn(move ||{let result=std::process::Command::new("tar").arg("-tzf").arg(p).output().map(|o|if o.status.success(){String::from_utf8_lossy(&o.stdout).into_owned()}else{String::from_utf8_lossy(&o.stderr).into_owned()}).unwrap_or_else(|e|e.to_string());let _=tx.send(result);});
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(100),move ||match rx.try_recv(){Ok(v)=>{text.buffer().set_text(&v);gtk::glib::ControlFlow::Break},Err(std::sync::mpsc::TryRecvError::Empty)=>gtk::glib::ControlFlow::Continue,Err(_)=>gtk::glib::ControlFlow::Break});
+        dialog.present();
+    });}
+    {let paths=paths.clone();let list=list.clone();let status=status.clone();let refresh=refresh.clone();delete.connect_clicked(move |b|{
+        let Some(p)=list.selected_row().and_then(|r|paths.borrow().get(r.index() as usize).cloned())else{status.set_text("Select an archive first");return;};
+        let dialog=gtk::MessageDialog::builder().modal(true).text("Delete selected archive?").secondary_text(p.to_string_lossy().as_ref()).build();
+        if let Some(parent)=b.root().and_then(|r|r.downcast::<gtk::Window>().ok()){dialog.set_transient_for(Some(&parent));}
+        dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Delete",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+        let refresh=refresh.clone();let status=status.clone();
+        dialog.connect_response(move |d,r|{if r==gtk::ResponseType::Accept{match std::fs::remove_file(&p){Ok(())=>refresh(),Err(e)=>status.set_text(&e.to_string())}}d.close();});dialog.present();
+    });}
+    refresh();(page,refresh)
 }
