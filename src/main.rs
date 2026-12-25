@@ -1,0 +1,47 @@
+use serde::Deserialize;
+use std::process::Command;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Monitor {
+    name: String,
+    description: String,
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    scale: f64,
+    transform: u8,
+    refresh_rate: f64,
+    available_modes: Vec<String>,
+    disabled: bool,
+}
+impl Monitor {
+    fn logical_size(&self) -> (f64, f64) {
+        let (w,h) = if self.transform % 2 == 1 { (self.height,self.width) } else { (self.width,self.height) };
+        (w as f64 / self.scale, h as f64 / self.scale)
+    }
+}
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new("hyprctl").args(["monitors","all","-j"]).output()?;
+    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned().into()); }
+    let monitors: Vec<Monitor> = serde_json::from_slice(&output.stdout)?;
+    for m in monitors {
+        let (w,h) = m.logical_size();
+        println!("{} — {}: {}x{} @ {:.3} Hz; position {},{}; logical {:.0}x{:.0}; transform {}; disabled {}", m.name,m.description,m.width,m.height,m.refresh_rate,m.x,m.y,w,h,m.transform,m.disabled);
+        println!("  Modes: {}", m.available_modes.join(", "));
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() { eprintln!("HyprMC: {e}"); std::process::exit(1); }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portrait_geometry() {
+        let m: Monitor = serde_json::from_str(r#"{"name":"DP-2","description":"Test","width":1920,"height":1080,"x":2560,"y":-480,"scale":1,"transform":3,"refreshRate":164.996,"availableModes":[],"disabled":false}"#).unwrap();
+        assert_eq!(m.logical_size(), (1080.0,1920.0));
+    }
+}
