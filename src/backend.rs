@@ -9,20 +9,52 @@ pub(crate) fn lua_rule(m: &Monitor) -> Result<String, String> {
     if !m.scale.is_finite() || !(0.5..=4.0).contains(&m.scale) || m.transform > 7 || m.width == 0 || m.height == 0 || !m.refresh_rate.is_finite() || m.refresh_rate <= 0.0 {
         return Err("Invalid monitor geometry".into());
     }
-    let supported = m.available_modes.iter().any(|mode| {
+    let supported = m.available_modes.iter().find(|mode| {
         let Some((size, hz)) = mode.split_once('@') else { return false; };
         size == format!("{}x{}", m.width, m.height) &&
             hz.trim_end_matches("Hz").parse::<f64>().is_ok_and(|v| (v-m.refresh_rate).abs()<0.02)
     });
-    if !supported { return Err("Mode not advertised by output".into()); }
-    Ok(format!("hl.monitor({{output = \"{}\", mode = \"{}x{}@{:.3}\", position = \"{}x{}\", scale = {}, transform = {}}})",
-        m.name,m.width,m.height,m.refresh_rate,m.x,m.y,m.scale,m.transform))
+    let nominal = supported.ok_or("Mode not advertised by output")?.trim_end_matches("Hz");
+    Ok(format!("hl.monitor({{output = \"{}\", mode = \"{}\", position = \"{}x{}\", scale = {}, transform = {}}})",
+        m.name,nominal,m.x,m.y,m.scale,m.transform))
 }
 
 pub(crate) fn snapshot() -> Result<Vec<Monitor>, String> {
     let output=Command::new("hyprctl").args(["monitors","all","-j"]).output().map_err(|e|e.to_string())?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned()); }
     serde_json::from_slice(&output.stdout).map_err(|e|e.to_string())
+}
+
+// Run a bounded IPC request; a hung client must not block rollback indefinitely.
+fn eval(rule: &str) -> Result<(), String> {
+    let output = Command::new("timeout").args(["--kill-after=1s","3s","hyprctl","eval",rule]).output().map_err(|e|e.to_string())?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != "ok" {
+        return Err(format!("IPC failed: {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(())
+}
+
+pub(crate) fn test_position(name: &str, x: i32, y: i32) -> Result<(), String> {
+    let mut monitors = snapshot()?;
+    let m = monitors.iter_mut().find(|m| m.name == name).ok_or("Unknown output")?;
+    let original = lua_rule(m)?;
+    m.x=x; m.y=y;
+    let proposed = lua_rule(m)?;
+    // The worker owns both application and restoration, not the GUI.
+    let status = Command::new(std::env::current_exe().map_err(|e|e.to_string())?)
+        .args(["position-worker", &original, &proposed])
+        .stdin(std::process::Stdio::null())
+        .spawn().map_err(|e|e.to_string())?;
+    println!("Temporary position test started (PID {}). Automatic restoration after 15 seconds.", status.id());
+    Ok(())
+}
+
+pub(crate) fn position_worker(original: &str, proposed: &str) -> Result<(), String> {
+    let applied = eval(proposed);
+    if applied.is_ok() { std::thread::sleep(std::time::Duration::from_secs(15)); }
+    let restored = eval(original);
+    if let Err(e) = restored { return Err(format!("ROLLBACK FAILED: {e}")); }
+    applied
 }
 
 #[cfg(test)]
