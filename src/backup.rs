@@ -125,3 +125,27 @@ pub(crate) fn archive_config(root:&Path)->io::Result<PathBuf>{
     }
     Err(io::Error::other("Archive name collision"))
 }
+
+/// Save an exported configuration without overwriting existing files.
+pub(crate) fn save_export(path:&Path,format:&str,content:&str)->io::Result<()>{
+    let extension=match format{"lua"=>"lua","conf"=>"conf",_=>return Err(io::Error::other("Unknown export format"))};
+    if path.extension().and_then(|v|v.to_str())!=Some(extension){return Err(io::Error::other(format!("Expected .{extension} extension")));}
+    if content.trim().is_empty(){return Err(io::Error::other("Empty export"));}
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
+    let target=parent.join(path.file_name().ok_or_else(||io::Error::other("Missing filename"))?);
+    for i in 0..1000{
+        let temp=parent.join(format!(".hyprmc-export-{}-{i}.tmp",std::process::id()));
+        let mut file=match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp){
+            Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e)
+        };
+        let result=(||->io::Result<()>{
+            file.write_all(content.as_bytes())?;file.sync_all()?;
+            // Atomic publication without replacing any existing path.
+            fs::hard_link(&temp,&target)?;
+            Ok(())
+        })();
+        let _=fs::remove_file(&temp);
+        return result;
+    }
+    Err(io::Error::other("Temporary file collision"))
+}
