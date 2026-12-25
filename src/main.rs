@@ -3,7 +3,7 @@ mod config;
 use serde::Deserialize;
 use std::process::Command;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Monitor {
     name: String,
