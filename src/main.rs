@@ -2,6 +2,7 @@ mod gui;
 mod backend;
 mod config;
 mod backup;
+mod resolver;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, serde::Serialize)]
@@ -37,6 +38,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cli.get(1).map(String::as_str) == Some("transaction-worker") { return Ok(backend::transaction_worker()?); }
     match cli.get(1).map(String::as_str) {
+        Some("resolve-config") => {
+            let d=resolver::discover()?;
+            println!("PID: {}\nProvider: {}\nRoot candidate: {}",d.pid,d.provider,d.root.display());
+            for p in &d.modules{println!("Loaded module candidate: {}",p.display());}
+            for w in &d.warnings{println!("Warning: {w}");}
+            for l in d.report()?{if l.starts_with("Monitor rule:") || l.starts_with("Unresolved") || l.starts_with("Manual inspection") || l.starts_with("Repeated reference"){println!("{l}");}}
+            return Ok(());
+        }
         Some("backup-create") => {if cli.len()!=3{return Err("Usage: hyprmc backup-create FILE".into());} println!("{}",backup::create(std::path::Path::new(&cli[2]))?.display());return Ok(());}
         Some("backup-list") => {for p in backup::list()?{println!("{}",p.display());}return Ok(());}
         Some("backup-delete") => {if cli.len()!=4 || cli[3]!="--yes"{return Err("Usage: hyprmc backup-delete FILENAME --yes".into());}backup::delete(&cli[2])?;return Ok(());}
