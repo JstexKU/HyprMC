@@ -331,16 +331,23 @@ fn configuration_page() -> gtk::Box {
         let lua=base.join("hypr/hyprland.lua"); let conf=base.join("hypr/hyprland.conf");
         path.set_text(if lua.exists() {lua.to_str().unwrap_or("")} else {conf.to_str().unwrap_or("")});
     }
+    if let Ok(d)=crate::resolver::discover(){path.set_text(&d.root.to_string_lossy());}
     let scan=gtk::Button::with_label("Scan");
-    let bar=gtk::Box::new(gtk::Orientation::Horizontal,8); bar.append(&path); bar.append(&scan); page.append(&bar);
+    let detect=gtk::Button::with_label("Detect");
+    let bar=gtk::Box::new(gtk::Orientation::Horizontal,8); bar.append(&path); bar.append(&scan); bar.append(&detect); page.append(&bar);
     let output=gtk::Box::new(gtk::Orientation::Vertical,8);
     let summary=gtk::Label::new(None); summary.set_xalign(0.0); page.append(&summary);
     let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&output).build(); page.append(&scroll);
-    let refresh=move || {
+    let refresh:Rc<dyn Fn()> = {let path=path.clone(); Rc::new(move || {
         let value=path.text();
         while let Some(child)=output.first_child() { output.remove(&child); }
-        match crate::config::inspect(std::path::Path::new(value.as_str())) {
-            Ok(lines)=>{
+        let runtime=crate::resolver::discover();
+        let matched=runtime.as_ref().ok().filter(|d|std::fs::canonicalize(value.as_str()).ok().as_ref()==Some(&d.root));
+        note.set_text(&match matched{Some(d)=>format!("Provider: {} · {} loaded module candidates · Root candidate",d.provider,d.modules.len()),None=>"Manual static scan — runtime root not matched".into()});
+        let result=if let Some(d)=matched{d.report().map_err(|e|e.to_string())}else{crate::config::inspect(std::path::Path::new(value.as_str())).map_err(|e|e.to_string())};
+        match result {
+            Ok(mut lines)=>{
+                if let Some(d)=matched{lines.extend(d.warnings.iter().map(|w|format!("Manual inspection: {w}")));}
                 let files=lines.iter().filter(|l|l.starts_with("File:")).count();
                 let relevant:std::collections::HashSet<_>=lines.iter().filter_map(|l|l.strip_prefix("Monitor rule: ")).filter_map(|l|l.rsplit_once(':').map(|(p,_)|p)).collect();
                 let rules=lines.iter().filter(|l|l.starts_with("Monitor rule:")).count();
@@ -360,7 +367,8 @@ fn configuration_page() -> gtk::Box {
                         row.set_margin_top(8); row.set_margin_bottom(8); row.set_margin_start(10); row.set_margin_end(10);
                         let icon=gtk::Image::from_icon_name(if title=="Review required" {"dialog-warning-symbolic"} else {"text-x-generic-symbolic"});
                         row.append(&icon);
-                        let label=gtk::Label::new(Some(entry)); label.set_wrap(true); label.set_wrap_mode(gtk::pango::WrapMode::WordChar); label.set_xalign(0.0); label.set_hexpand(true); label.set_selectable(true);
+                        let display=if let Some(p)=entry.strip_prefix("File: "){format!("{p}\n{}",if matched.is_some_and(|d|d.modules.contains(std::path::Path::new(p))){"Loaded module candidate"}else{"Static discovery"})}else{entry.to_string()};
+                        let label=gtk::Label::new(Some(&display)); label.set_wrap(true); label.set_wrap_mode(gtk::pango::WrapMode::WordChar); label.set_xalign(0.0); label.set_hexpand(true); label.set_selectable(true);
                         row.append(&label); list.append(&row);
                     }
                     output.append(&list);
@@ -368,8 +376,9 @@ fn configuration_page() -> gtk::Box {
             },
             Err(e)=>summary.set_text(&format!("Scan failed: {e}")),
         }
-    };
-    refresh(); scan.connect_clicked(move |_|refresh());
+    })};
+    refresh(); {let refresh=refresh.clone();scan.connect_clicked(move |_|refresh());}
+    detect.connect_clicked(move |_|{if let Ok(d)=crate::resolver::discover(){path.set_text(&d.root.to_string_lossy());}refresh();});
     page
 }
 
@@ -458,12 +467,37 @@ fn backups_page() -> gtk::Box {
         })
     };
     let actions=gtk::Box::new(gtk::Orientation::Horizontal,8);
-    let create=gtk::Button::with_label("Create backup…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
+    let detected=gtk::Button::with_label("Backup monitor files…");
+    let create=gtk::Button::with_label("Custom file…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
     let all=gtk::Button::with_label("Select / clear all");
-    for b in [&create,&reload,&all,&delete]{actions.append(b);}
+    for b in [&detected,&create,&reload,&all,&delete]{actions.append(b);}
     page.append(&actions);
     {let checks=checks.clone();all.connect_clicked(move |_|{let checks=checks.borrow();let active=!checks.iter().all(|c|c.is_active());for c in checks.iter(){c.set_active(active);}});}
     {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
+    {let refresh=refresh.clone();let status=status.clone();detected.connect_clicked(move |b|{
+        let result=crate::resolver::discover().and_then(|d|{let mut lines=d.report()?;lines.extend(d.warnings.iter().cloned());Ok(lines)});
+        let lines=match result{Ok(l)=>l,Err(e)=>{status.set_text(&format!("Discovery failed: {e}"));return;}};
+        let files:std::collections::BTreeSet<_>=lines.iter().filter_map(|l|l.strip_prefix("Monitor rule: ")).filter_map(|l|l.rsplit_once(':').map(|(p,_)|std::path::PathBuf::from(p))).collect();
+        if files.is_empty(){status.set_text("No monitor files detected");return;}
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let dialog=gtk::Dialog::builder().title("Backup detected monitor files").modal(true).default_width(580).build();
+        if let Some(p)=parent.as_ref(){dialog.set_transient_for(Some(p));}
+        dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Create backups",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+        let area=dialog.content_area();area.set_spacing(8);area.set_margin_top(12);area.set_margin_bottom(12);area.set_margin_start(12);area.set_margin_end(12);
+        let note=gtk::Label::new(Some("Select detected files. Discovery may be incomplete; these are not verified effective rules. Original files will not be changed."));note.set_wrap(true);area.append(&note);
+        let list=gtk::Box::new(gtk::Orientation::Vertical,8);
+        let mut selected=Vec::new();
+        for p in files{let c=gtk::CheckButton::with_label(&p.to_string_lossy());c.set_active(true);list.append(&c);selected.push((p,c));}
+        let scroll=gtk::ScrolledWindow::builder().min_content_height(120).max_content_height(320).propagate_natural_height(true).child(&list).build();area.append(&scroll);
+        let refresh=refresh.clone();let status=status.clone();
+        dialog.connect_response(move |d,r|{
+            if r==gtk::ResponseType::Accept{
+                let mut count=0;let mut errors=Vec::new();
+                for (p,c) in &selected{if c.is_active(){match crate::backup::create(p){Ok(_)=>count+=1,Err(e)=>errors.push(format!("{}: {e}",p.display()))}}}
+                refresh();status.set_text(&format!("Created {count} backups. {}",errors.join("\n")));
+            }d.close();
+        });dialog.present();
+    });}
     {let refresh=refresh.clone();let status=status.clone();create.connect_clicked(move |b|{
         let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
         let dialog=gtk::FileChooserNative::new(Some("Choose configuration file"),parent.as_ref(),gtk::FileChooserAction::Open,Some("Create backup"),Some("Cancel"));
