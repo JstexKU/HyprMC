@@ -92,3 +92,36 @@ pub(crate) fn restore(name:&str)->io::Result<PathBuf>{
     }
     Err(io::Error::other("Temporary file collision"))
 }
+
+/// Archive the root configuration directory without following symlinks.
+pub(crate) fn archive_config(root:&Path)->io::Result<PathBuf>{
+    let root=root.canonicalize()?;
+    if !root.is_file(){return Err(io::Error::other("Expected root configuration file"));}
+    let source=root.parent().ok_or_else(||io::Error::other("Missing config directory"))?;
+    if source==Path::new("/") {return Err(io::Error::other("Refusing to archive filesystem root"));}
+    let dir=directory()?.join("archives");
+    fs::create_dir_all(&dir)?;
+    let dir=dir.canonicalize()?;
+    if dir.starts_with(source){return Err(io::Error::other("Archive store is inside source directory"));}
+    let date=std::process::Command::new("date").arg("+%Y-%m-%d_%H-%M-%S").output()?;
+    if !date.status.success(){return Err(io::Error::other("Cannot obtain archive date"));}
+    let stamp=String::from_utf8_lossy(&date.stdout);
+    for i in 0..1000{
+        let path=dir.join(format!("hyprland.{}.{i:03}.tar.gz",stamp.trim()));
+        let mut file=match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path){
+            Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e)
+        };
+        let result=(||->io::Result<()>{
+            let mut child=std::process::Command::new("tar").arg("-czf").arg("-").arg("-C").arg(source).arg("--").arg(".").stdout(std::process::Stdio::piped()).spawn()?;
+            let copy=io::copy(&mut child.stdout.take().ok_or_else(||io::Error::other("Missing tar output"))?,&mut file);
+            let status=child.wait()?;
+            copy?;
+            if !status.success(){return Err(io::Error::other("tar failed; archive discarded"));}
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e)=result{let _=fs::remove_file(&path);return Err(e);}
+        return Ok(path);
+    }
+    Err(io::Error::other("Archive name collision"))
+}
