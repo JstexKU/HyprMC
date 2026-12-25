@@ -86,6 +86,8 @@ pub(crate) fn transaction_worker() -> Result<(), String> {
     let mut payload=String::new();
     if std::io::stdin().read_line(&mut payload).map_err(|e|e.to_string())? == 0 {return Err("Missing transaction".into());}
     let desired: Vec<Monitor>=serde_json::from_str(&payload).map_err(|e|e.to_string())?;
+    let conflicts = conflicting_managers();
+    if !conflicts.is_empty() { return Err(format!("Conflicting display manager running: {}", conflicts.join(", "))); }
     let live=snapshot()?;
     let mut rules=Vec::new();
     for m in desired.iter().filter(|m| !m.disabled) {
@@ -98,6 +100,7 @@ pub(crate) fn transaction_worker() -> Result<(), String> {
     if rules.is_empty() {return Ok(());}
     let mut applied=Ok(());
     for (_,new) in &rules { if let Err(e)=eval(new) {applied=Err(e);break;} }
+    if applied.is_ok() { std::thread::sleep(std::time::Duration::from_millis(300)); applied=verify_geometry(&desired); }
     let keep=if applied.is_ok() {
         println!("READY");
         let _=std::io::stdout().flush();
@@ -110,12 +113,43 @@ pub(crate) fn transaction_worker() -> Result<(), String> {
         });
         rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap_or(false)
     } else {false};
-    if !keep {
+    if keep { applied=verify_geometry(&desired); }
+    if !keep || applied.is_err() {
         let mut errors=Vec::new();
         for (old,_) in rules.iter().rev() {if let Err(e)=eval(old){errors.push(e);}}
         if !errors.is_empty(){return Err(format!("ROLLBACK FAILED: {}",errors.join("; ")));}
     }
     applied?;
     println!("{}", if keep {"KEPT"} else {"REVERTED"});
+    Ok(())
+}
+
+pub(crate) fn conflicting_managers() -> Vec<String> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().parse::<u32>().is_err() { continue; }
+            let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else { continue; };
+            let name = comm.trim();
+            if !matches!(name, "hyprmoncfgd" | "kanshi" | "way-displays") { continue; }
+            let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else { continue; };
+            if status.lines().find(|l| l.starts_with("State:")).and_then(|l| l.split_whitespace().nth(1)).is_some_and(|s| matches!(s,"T"|"t"|"Z"|"X")) { continue; }
+            if !found.iter().any(|n| n == name) { found.push(name.to_owned()); }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn verify_geometry(desired: &[Monitor]) -> Result<(), String> {
+    let actual = snapshot()?;
+    for m in desired.iter().filter(|m| !m.disabled) {
+        let a = actual.iter().find(|a| a.name == m.name && a.description == m.description && !a.disabled)
+            .ok_or_else(|| format!("Output disappeared: {}", m.name))?;
+        if (a.x,a.y,a.width,a.height,a.transform) != (m.x,m.y,m.width,m.height,m.transform)
+            || (a.scale-m.scale).abs() >= 0.001 || (a.refresh_rate-m.refresh_rate).abs() >= 0.02 {
+            return Err(format!("Geometry mismatch on {}: requested {}x{} at {},{}; actual {}x{} at {},{}",m.name,m.width,m.height,m.x,m.y,a.width,a.height,a.x,a.y));
+        }
+    }
     Ok(())
 }
