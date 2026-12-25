@@ -1,9 +1,9 @@
 use gtk::prelude::*;
 use super::Monitor;
-use std::rc::Rc;
+use std::{rc::Rc, cell::{RefCell, Cell}};
 
 pub fn launch(monitors: Vec<Monitor>) {
-    let monitors = Rc::new(monitors);
+    let monitors = Rc::new(RefCell::new(monitors));
     let app = gtk::Application::builder().application_id("io.github.JstexKU.HyprMC").build();
     app.connect_activate(move |app| {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -17,7 +17,8 @@ pub fn launch(monitors: Vec<Monitor>) {
         let canvas = gtk::DrawingArea::builder().content_width(720).content_height(320).hexpand(true).vexpand(true).build();
         let data = monitors.clone();
         canvas.set_draw_func(move |_, cr, width, height| {
-            let active: Vec<_> = data.iter().filter(|m| !m.disabled && m.scale > 0.0).collect();
+            let borrowed = data.borrow();
+            let active: Vec<_> = borrowed.iter().filter(|m| !m.disabled && m.scale > 0.0).collect();
             if active.is_empty() { return; }
             let left = active.iter().map(|m| m.x as f64).fold(f64::INFINITY, f64::min);
             let top = active.iter().map(|m| m.y as f64).fold(f64::INFINITY, f64::min);
@@ -41,14 +42,73 @@ pub fn launch(monitors: Vec<Monitor>) {
             }
         });
         root.append(&canvas);
-        for m in monitors.iter() {
+        let selected = Rc::new(Cell::new(0usize));
+        let picker = gtk::ComboBoxText::new();
+        for m in monitors.borrow().iter() { picker.append_text(&m.name); }
+        picker.set_active(Some(0));
+        root.append(&picker);
+        let rotation = gtk::ComboBoxText::new();
+        for name in ["0°","90°","180°","270°","Flipped","Flipped 90°","Flipped 180°","Flipped 270°"] { rotation.append_text(name); }
+        root.append(&rotation);
+        let modes = gtk::ComboBoxText::new();
+        root.append(&modes);
+        let syncing = Rc::new(Cell::new(false));
+        let refresh: Rc<dyn Fn()> = {
+            let data=monitors.clone(); let selected=selected.clone(); let rotation=rotation.clone(); let modes=modes.clone(); let syncing=syncing.clone();
+            Rc::new(move || {
+                syncing.set(true);
+                modes.remove_all();
+                if let Some(m)=data.borrow().get(selected.get()) {
+                    rotation.set_active(Some(m.transform as u32));
+                    let mut unique=std::collections::HashSet::new();
+                    for mode in &m.available_modes {
+                        if unique.insert(mode) { modes.append(Some(mode),mode); }
+                    }
+                    let current=m.available_modes.iter().filter_map(|s| parse_mode(s).map(|v|(s,v))).filter(|(_,v)|v.0==m.width && v.1==m.height).min_by(|a,b|(a.1.2-m.refresh_rate).abs().total_cmp(&(b.1.2-m.refresh_rate).abs()));
+                    if let Some((id,_))=current { modes.set_active_id(Some(id)); }
+                }
+                syncing.set(false);
+            })
+        };
+        { let selected=selected.clone(); let refresh=refresh.clone();
+          picker.connect_changed(move |p| { if let Some(i)=p.active() { selected.set(i as usize); refresh(); } }); }
+        { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone();
+          rotation.connect_changed(move |r| {
+            if syncing.get() { return; }
+            if let Some(t)=r.active() {
+                if let Some(m)=data.borrow_mut().get_mut(selected.get()) {
+                    let old=m.logical_size().1; m.transform=t as u8;
+                    m.y+=(old-m.logical_size().1).round() as i32;
+                }
+                canvas.queue_draw();
+            }
+          }); }
+        { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone();
+          modes.connect_changed(move |p| {
+            if syncing.get() { return; }
+            if let Some((w,h,hz))=p.active_id().and_then(|s|parse_mode(s.as_str())) {
+                if let Some(m)=data.borrow_mut().get_mut(selected.get()) {
+                    let old=m.logical_size().1; m.width=w; m.height=h; m.refresh_rate=hz;
+                    m.y+=(old-m.logical_size().1).round() as i32;
+                }
+                canvas.queue_draw();
+            }
+          }); }
+        refresh();
+        for m in monitors.borrow().iter() {
             let label = gtk::Label::new(Some(&format!("{} — {} × {} @ {:.2} Hz · {}, {} · scale {}",m.name,m.width,m.height,m.refresh_rate,m.x,m.y,m.scale)));
             label.set_xalign(0.0);
             root.append(&label);
         }
-        root.append(&gtk::Label::new(Some("Read-only preview — editing is not enabled yet")));
+        root.append(&gtk::Label::new(Some("Preview only — changes are not applied to Hyprland")));
         let window = gtk::ApplicationWindow::builder().application(app).title("HyprMC").default_width(800).default_height(500).child(&root).build();
         window.present();
     });
     app.run_with_args::<&str>(&[]);
+}
+
+fn parse_mode(s: &str) -> Option<(u32,u32,f64)> {
+    let (size,hz)=s.split_once('@')?;
+    let (w,h)=size.split_once('x')?;
+    Some((w.parse().ok()?,h.parse().ok()?,hz.trim_end_matches("Hz").parse().ok()?))
 }
