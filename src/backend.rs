@@ -82,10 +82,9 @@ mod tests {
 
  // Worker owns the transaction; EOF (including GUI crash) means revert.
 pub(crate) fn transaction_worker() -> Result<(), String> {
-    use std::io::{BufRead, Write};
-    let stdin=std::io::stdin();
-    let mut lines=stdin.lock().lines();
-    let payload=lines.next().ok_or("Missing transaction")?.map_err(|e|e.to_string())?;
+    use std::io::Write;
+    let mut payload=String::new();
+    if std::io::stdin().read_line(&mut payload).map_err(|e|e.to_string())? == 0 {return Err("Missing transaction".into());}
     let desired: Vec<Monitor>=serde_json::from_str(&payload).map_err(|e|e.to_string())?;
     let live=snapshot()?;
     let mut rules=Vec::new();
@@ -104,7 +103,6 @@ pub(crate) fn transaction_worker() -> Result<(), String> {
         let _=std::io::stdout().flush();
         let (tx,rx)=std::sync::mpsc::channel();
         // Read confirmation on a separate thread so the deadline is independent.
-        drop(lines);
         std::thread::spawn(move || {
             let mut line=String::new();
             let _=std::io::stdin().read_line(&mut line);
@@ -117,5 +115,7 @@ pub(crate) fn transaction_worker() -> Result<(), String> {
         for (old,_) in rules.iter().rev() {if let Err(e)=eval(old){errors.push(e);}}
         if !errors.is_empty(){return Err(format!("ROLLBACK FAILED: {}",errors.join("; ")));}
     }
-    applied
+    applied?;
+    println!("{}", if keep {"KEPT"} else {"REVERTED"});
+    Ok(())
 }
