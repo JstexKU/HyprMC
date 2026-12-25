@@ -477,13 +477,14 @@ fn configuration_workspace() -> gtk::Box {
     let refresh_button=gtk::Button::with_label("Refresh");
     let copy=gtk::Button::with_label("Copy");
     let save=gtk::Button::with_label("Save as…");save.set_sensitive(false);
-    actions.append(&refresh_button); actions.append(&copy); actions.append(&save); export.append(&actions);
+    let replace=gtk::Button::with_label("Replace file…");replace.set_sensitive(false);
+    actions.append(&refresh_button); actions.append(&copy); actions.append(&save);actions.append(&replace); export.append(&actions);
     let refresh:Rc<dyn Fn()> = {
-        let format=format.clone(); let buffer=buffer.clone(); let status=status.clone(); let copy=copy.clone(); let save=save.clone();
+        let format=format.clone(); let buffer=buffer.clone(); let status=status.clone(); let copy=copy.clone(); let save=save.clone();let replace=replace.clone();
         Rc::new(move || {
             match crate::backend::snapshot().and_then(|m|crate::backend::render_config(&m,format.active_id().as_deref().unwrap_or("lua"))) {
-                Ok(value)=>{buffer.set_text(&value);status.set_text("Current runtime geometry");copy.set_sensitive(true);save.set_sensitive(true);}
-                Err(e)=>{buffer.set_text("");status.set_text(&e);copy.set_sensitive(false);save.set_sensitive(false);}
+                Ok(value)=>{buffer.set_text(&value);status.set_text("Current runtime geometry");copy.set_sensitive(true);save.set_sensitive(true);replace.set_sensitive(true);}
+                Err(e)=>{buffer.set_text("");status.set_text(&e);copy.set_sensitive(false);save.set_sensitive(false);replace.set_sensitive(false);}
             }
         })
     };
@@ -508,6 +509,28 @@ fn configuration_workspace() -> gtk::Box {
                 }
             }d.destroy();
         });dialog.show();
+    });}
+    {let buffer=buffer.clone();let format=format.clone();let status=status.clone();replace.connect_clicked(move |b|{
+        let content=buffer.text(&buffer.start_iter(),&buffer.end_iter(),false).to_string();
+        let kind=format.active_id().map(|s|s.to_string()).unwrap_or_else(||"lua".into());
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let chooser=gtk::FileChooserNative::new(Some("Choose existing monitor configuration"),parent.as_ref(),gtk::FileChooserAction::Open,Some("Review replacement"),Some("Cancel"));
+        let status=status.clone();
+        chooser.connect_response(move |d,r|{
+            if r==gtk::ResponseType::Accept{
+                if let Some(p)=d.file().and_then(|f|f.path()){
+                    let expected=match std::fs::read(&p){Ok(v)=>v,Err(e)=>{status.set_text(&e.to_string());d.destroy();return;}};
+                    let dialog=gtk::Dialog::builder().title("Review configuration replacement").modal(true).default_width(700).default_height(500).build();
+                    if let Some(parent)=parent.as_ref(){dialog.set_transient_for(Some(parent));}
+                    dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Replace entire file",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+                    let note=gtk::Label::new(Some(&format!("{}\nAll existing content will be replaced. Other settings, comments and imports may be lost. A safety backup is mandatory. Hyprland may reload automatically.",p.display())));note.set_wrap(true);dialog.content_area().append(&note);
+                    let view=gtk::TextView::new();view.set_editable(false);view.set_monospace(true);view.buffer().set_text(&format!("--- Current ---\n{}\n--- Replacement ---\n{}",String::from_utf8_lossy(&expected),content));
+                    dialog.content_area().append(&gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&view).build());
+                    let status=status.clone();let kind=kind.clone();let content=content.clone();
+                    dialog.connect_response(move |d,r|{if r==gtk::ResponseType::Accept{status.set_text(&match crate::backup::replace_export(&p,&kind,&content,&expected){Ok(s)=>format!("Replaced file. Safety backup: {}",s.display()),Err(e)=>format!("Replacement failed: {e}")});}d.close();});dialog.present();
+                }
+            }d.destroy();
+        });chooser.show();
     });}
     stack.add_titled(&export,Some("export"),"Export");
     {let refresh=refresh.clone();stack.connect_visible_child_name_notify(move |s| {
