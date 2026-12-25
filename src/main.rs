@@ -1,3 +1,4 @@
+mod config;
 use serde::Deserialize;
 use std::process::Command;
 
@@ -23,6 +24,12 @@ impl Monitor {
     }
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("inspect")) {
+        let path = args.next().ok_or("Usage: hyprmc inspect <config-file>")?;
+        for line in config::inspect(std::path::Path::new(&path))? { println!("{line}"); }
+        return Ok(());
+    }
     let output = Command::new("hyprctl").args(["monitors","all","-j"]).output()?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned().into()); }
     let monitors: Vec<Monitor> = serde_json::from_slice(&output.stdout)?;
