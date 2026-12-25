@@ -149,3 +149,31 @@ pub(crate) fn save_export(path:&Path,format:&str,content:&str)->io::Result<()>{
     }
     Err(io::Error::other("Temporary file collision"))
 }
+
+/// Replace an explicitly reviewed export target, preserving a safety copy.
+pub(crate) fn replace_export(path:&Path,format:&str,content:&str,expected:&[u8])->io::Result<PathBuf>{
+    use std::os::unix::fs::PermissionsExt;
+    if !matches!(format,"lua"|"conf") || path.extension().and_then(|v|v.to_str())!=Some(format) || content.trim().is_empty(){return Err(io::Error::other("Invalid export format or content"));}
+    if !fs::symlink_metadata(path)?.is_file(){return Err(io::Error::other("Expected regular file, not symlink"));}
+    let target=path.canonicalize()?;
+    if fs::read(&target)?!=expected{return Err(io::Error::other("File changed since preview"));}
+    let mode=fs::metadata(&target)?.permissions().mode() & 0o777;
+    let safety=create(&target)?;
+    if fs::read(&safety)?!=expected{return Err(io::Error::other("File changed during backup"));}
+    let parent=target.parent().ok_or_else(||io::Error::other("Missing parent"))?;
+    for i in 0..1000{
+        let temp=parent.join(format!(".hyprmc-replace-{}-{i}.tmp",std::process::id()));
+        let mut file=match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp){
+            Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e)
+        };
+        let result=(||->io::Result<()>{
+            file.write_all(content.as_bytes())?;file.set_permissions(fs::Permissions::from_mode(mode))?;file.sync_all()?;
+            if !fs::symlink_metadata(path)?.is_file() || path.canonicalize()?!=target || fs::read(&target)?!=expected{return Err(io::Error::other("File changed; replacement cancelled"));}
+            fs::rename(&temp,&target)?;
+            Ok(())
+        })();
+        if let Err(e)=result{let _=fs::remove_file(&temp);return Err(e);}
+        return Ok(safety);
+    }
+    Err(io::Error::other("Temporary file collision"))
+}
