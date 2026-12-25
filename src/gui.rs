@@ -298,7 +298,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         let stack=gtk::Stack::builder().hexpand(true).vexpand(true).transition_type(gtk::StackTransitionType::Crossfade).build();
         let scroll=gtk::ScrolledWindow::builder().child(&root).hscrollbar_policy(gtk::PolicyType::Never).build();
         stack.add_titled(&scroll,Some("displays"),"Displays");
-        stack.add_titled(&configuration_page(),Some("configuration"),"Configuration");
+        stack.add_titled(&configuration_workspace(),Some("configuration"),"Configuration");
         let sidebar=gtk::StackSidebar::new(); sidebar.set_stack(&stack); sidebar.set_width_request(165);
         let shell=gtk::Box::new(gtk::Orientation::Horizontal,0);
         shell.append(&sidebar); shell.append(&gtk::Separator::new(gtk::Orientation::Vertical)); shell.append(&stack);
@@ -365,5 +365,55 @@ fn configuration_page() -> gtk::Box {
         }
     };
     refresh(); scan.connect_clicked(move |_|refresh());
+    page
+}
+
+fn configuration_workspace() -> gtk::Box {
+    let page=gtk::Box::new(gtk::Orientation::Vertical,8);
+    let stack=gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    stack.add_titled(&configuration_page(),Some("inspector"),"Inspector");
+    let export=gtk::Box::new(gtk::Orientation::Vertical,12);
+    export.set_margin_top(16); export.set_margin_bottom(16);
+    export.set_margin_start(20); export.set_margin_end(20);
+    let note=gtk::Label::new(Some("Read-only export of current Hyprland geometry. Additional monitor options are not included."));
+    note.set_wrap(true); note.set_xalign(0.0); export.append(&note);
+    let format=gtk::ComboBoxText::new();
+    format.append(Some("lua"),"Lua (.lua)"); format.append(Some("conf"),"Legacy (.conf)");
+    format.set_active_id(Some("lua"));
+    export.append(&format);
+    let view=gtk::TextView::new(); view.set_editable(false); view.set_monospace(true);
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.set_top_margin(12); view.set_left_margin(12); view.set_right_margin(12);
+    let buffer=view.buffer();
+    let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&view).build();
+    export.append(&scroll);
+    let status=gtk::Label::new(None); status.set_xalign(0.0); status.set_wrap(true);
+    export.append(&status);
+    let actions=gtk::Box::new(gtk::Orientation::Horizontal,8); actions.set_halign(gtk::Align::End);
+    let refresh_button=gtk::Button::with_label("Refresh");
+    let copy=gtk::Button::with_label("Copy");
+    actions.append(&refresh_button); actions.append(&copy); export.append(&actions);
+    let refresh:Rc<dyn Fn()> = {
+        let format=format.clone(); let buffer=buffer.clone(); let status=status.clone(); let copy=copy.clone();
+        Rc::new(move || {
+            match crate::backend::snapshot().and_then(|m|crate::backend::render_config(&m,format.active_id().as_deref().unwrap_or("lua"))) {
+                Ok(value)=>{buffer.set_text(&value);status.set_text("Current runtime geometry");copy.set_sensitive(true);}
+                Err(e)=>{buffer.set_text("");status.set_text(&e);copy.set_sensitive(false);}
+            }
+        })
+    };
+    {let refresh=refresh.clone();format.connect_changed(move |_|refresh());}
+    {let refresh=refresh.clone();refresh_button.connect_clicked(move |_|refresh());}
+    {let buffer=buffer.clone();let status=status.clone();copy.connect_clicked(move |button|{
+        let text=buffer.text(&buffer.start_iter(),&buffer.end_iter(),false);
+        button.clipboard().set_text(text.as_str());status.set_text("Copied configuration");
+    });}
+    stack.add_titled(&export,Some("export"),"Export");
+    {let refresh=refresh.clone();stack.connect_visible_child_name_notify(move |s| {
+        if s.visible_child_name().as_deref()==Some("export"){refresh();}
+    });}
+    let switcher=gtk::StackSwitcher::new();switcher.set_stack(Some(&stack));switcher.set_halign(gtk::Align::Center);
+    switcher.set_margin_top(12);
+    page.append(&switcher);page.append(&stack);
     page
 }
