@@ -1,6 +1,7 @@
 mod gui;
 mod backend;
 mod config;
+mod backup;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, serde::Serialize)]
@@ -35,6 +36,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(backend::test_position(&cli[2],cli[3].parse()?,cli[4].parse()?)?);
     }
     if cli.get(1).map(String::as_str) == Some("transaction-worker") { return Ok(backend::transaction_worker()?); }
+    match cli.get(1).map(String::as_str) {
+        Some("backup-create") => {if cli.len()!=3{return Err("Usage: hyprmc backup-create FILE".into());} println!("{}",backup::create(std::path::Path::new(&cli[2]))?.display());return Ok(());}
+        Some("backup-list") => {for p in backup::list()?{println!("{}",p.display());}return Ok(());}
+        Some("backup-delete") => {if cli.len()!=4 || cli[3]!="--yes"{return Err("Usage: hyprmc backup-delete FILENAME --yes".into());}backup::delete(&cli[2])?;return Ok(());}
+        _=>{}
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("inspect")) {
         let path = args.next().ok_or("Usage: hyprmc inspect <config-file>")?;
