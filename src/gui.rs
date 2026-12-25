@@ -342,11 +342,16 @@ fn configuration_page() -> gtk::Box {
         match crate::config::inspect(std::path::Path::new(value.as_str())) {
             Ok(lines)=>{
                 let files=lines.iter().filter(|l|l.starts_with("File:")).count();
+                let relevant:std::collections::HashSet<_>=lines.iter().filter_map(|l|l.strip_prefix("Monitor rule: ")).filter_map(|l|l.rsplit_once(':').map(|(p,_)|p)).collect();
                 let rules=lines.iter().filter(|l|l.starts_with("Monitor rule:")).count();
-                let warnings=lines.iter().filter(|l|l.starts_with("Manual inspection") || l.starts_with("Repeated reference")).count();
-                summary.set_text(&format!("{files} files · {rules} monitor rules · {warnings} warnings"));
-                for (title,prefixes) in [("Review required",vec!["Manual inspection","Repeated reference"]),("Monitor rules — discovery order",vec!["Monitor rule:"]),("Discovered files",vec!["File:"]),("Other findings",vec![])] {
-                    let entries:Vec<_>=lines.iter().filter(|l|if prefixes.is_empty(){!["Manual inspection","Repeated reference","Monitor rule:","File:"].iter().any(|p|l.starts_with(p))}else{prefixes.iter().any(|p|l.starts_with(p))}).collect();
+                let warnings=lines.iter().filter(|l|l.starts_with("Manual inspection") || l.starts_with("Unresolved ") || l.strip_prefix("Repeated reference: ").is_some_and(|p|relevant.contains(p))).count();
+                summary.set_text(&format!("{} monitor files · {rules} monitor rules · {files} scanned · {warnings} warnings",relevant.len()));
+                for (title,prefixes) in [("Review required",vec!["Manual inspection","Repeated reference"]),("Monitor rules — discovery order",vec!["Monitor rule:"]),("Monitor configuration files",vec!["File:"]),("Other findings",vec![])] {
+                    let entries:Vec<_>=lines.iter().filter(|l| {
+                        if let Some(p)=l.strip_prefix("File: "){return title=="Monitor configuration files" && relevant.contains(p);}
+                        if let Some(p)=l.strip_prefix("Repeated reference: "){return title=="Review required" && relevant.contains(p);}
+                        true
+                    }).filter(|l|if prefixes.is_empty(){!["Manual inspection","Repeated reference","Monitor rule:","File:"].iter().any(|p|l.starts_with(p))}else{prefixes.iter().any(|p|l.starts_with(p))}).collect();
                     if entries.is_empty(){continue;}
                     let heading=gtk::Label::new(Some(title)); heading.set_xalign(0.0); heading.add_css_class("heading"); output.append(&heading);
                     let list=gtk::ListBox::new(); list.set_selection_mode(gtk::SelectionMode::None); list.add_css_class("boxed-list");
@@ -372,6 +377,7 @@ fn configuration_workspace() -> gtk::Box {
     let page=gtk::Box::new(gtk::Orientation::Vertical,8);
     let stack=gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_titled(&configuration_page(),Some("inspector"),"Inspector");
+    stack.add_titled(&backups_page(),Some("backups"),"Backups");
     let export=gtk::Box::new(gtk::Orientation::Vertical,12);
     export.set_margin_top(16); export.set_margin_bottom(16);
     export.set_margin_start(20); export.set_margin_end(20);
@@ -416,4 +422,73 @@ fn configuration_workspace() -> gtk::Box {
     switcher.set_margin_top(12);
     page.append(&switcher);page.append(&stack);
     page
+}
+
+fn backups_page() -> gtk::Box {
+    let page=gtk::Box::new(gtk::Orientation::Vertical,12);
+    page.set_margin_top(16);page.set_margin_bottom(16);page.set_margin_start(20);page.set_margin_end(20);
+    let status=gtk::Label::new(None);status.set_wrap(true);status.set_xalign(0.0);
+    let list=gtk::ListBox::new();list.set_selection_mode(gtk::SelectionMode::Multiple);list.add_css_class("boxed-list");
+    let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&list).build();
+    page.append(&status);page.append(&scroll);
+    let paths=Rc::new(RefCell::new(Vec::<std::path::PathBuf>::new()));
+    let refresh:Rc<dyn Fn()> = {
+        let list=list.clone();let status=status.clone();let paths=paths.clone();
+        Rc::new(move ||{
+            while let Some(child)=list.first_child(){list.remove(&child);}
+            paths.borrow_mut().clear();
+            match crate::backup::list(){
+                Ok(files)=>{
+                    status.set_text(&format!("{} backups",files.len()));
+                    for p in &files{
+                        let row=gtk::Box::new(gtk::Orientation::Vertical,4);
+                        row.set_margin_top(8);row.set_margin_bottom(8);row.set_margin_start(12);row.set_margin_end(12);
+                        let name=gtk::Label::new(Some(&p.file_name().unwrap_or_default().to_string_lossy()));name.set_xalign(0.0);name.set_wrap(true);row.append(&name);
+                        let source=std::fs::read(p.with_extension("bak.json")).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v|v.get("source")?.as_str().map(str::to_owned)).unwrap_or_else(||"Unknown source".into());
+                        let size=std::fs::metadata(p).map(|m|format!("{} bytes",m.len())).unwrap_or_else(|_|"Unknown size".into());
+                        let detail=gtk::Label::new(Some(&format!("{source} · {size}")));detail.set_xalign(0.0);detail.set_wrap(true);detail.add_css_class("dim-label");row.append(&detail);list.append(&row);
+                    }
+                    *paths.borrow_mut()=files;
+                }
+                Err(e)=>status.set_text(&e.to_string()),
+            }
+        })
+    };
+    let actions=gtk::Box::new(gtk::Orientation::Horizontal,8);
+    let create=gtk::Button::with_label("Create backup…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
+    let all=gtk::Button::with_label("Select all");
+    for b in [&create,&reload,&all,&delete]{actions.append(b);}
+    page.append(&actions);
+    {let list=list.clone();all.connect_clicked(move |_|list.select_all());}
+    {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
+    {let refresh=refresh.clone();let status=status.clone();create.connect_clicked(move |b|{
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let dialog=gtk::FileChooserNative::new(Some("Choose configuration file"),parent.as_ref(),gtk::FileChooserAction::Open,Some("Create backup"),Some("Cancel"));
+        let refresh=refresh.clone();let status=status.clone();
+        dialog.connect_response(move |d,response|{
+            if response==gtk::ResponseType::Accept{
+                match d.file().and_then(|f|f.path()){
+                    Some(p)=>match crate::backup::create(&p){Ok(_)=>refresh(),Err(e)=>status.set_text(&e.to_string())},
+                    None=>status.set_text("Choose a local file"),
+                }
+            }
+            d.destroy();
+        });dialog.show();
+    });}
+    {let list=list.clone();let paths=paths.clone();let refresh=refresh.clone();let status=status.clone();delete.connect_clicked(move |b|{
+        let names:Vec<String>=list.selected_rows().iter().filter_map(|r|paths.borrow().get(r.index() as usize).and_then(|p|p.file_name()?.to_str().map(str::to_owned))).collect();
+        if names.is_empty(){status.set_text("Select backups first");return;}
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let dialog=gtk::MessageDialog::builder().modal(true).text(format!("Delete {} selected backups?",names.len())).secondary_text("Original configuration files will not be changed.").build();
+        if let Some(parent)=parent.as_ref(){dialog.set_transient_for(Some(parent));}
+        dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Delete",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+        let refresh=refresh.clone();let status=status.clone();
+        dialog.connect_response(move |d,response|{
+            if response==gtk::ResponseType::Accept{
+                let errors:Vec<_>=names.iter().filter_map(|n|crate::backup::delete(n).err().map(|e|format!("{n}: {e}"))).collect();
+                refresh();if !errors.is_empty(){status.set_text(&errors.join("\n"));}
+            }d.close();
+        });dialog.present();
+    });}
+    refresh();page
 }
