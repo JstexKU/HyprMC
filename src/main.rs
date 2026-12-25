@@ -46,6 +46,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             for l in d.report()?{if l.starts_with("Monitor rule:") || l.starts_with("Unresolved") || l.starts_with("Manual inspection") || l.starts_with("Repeated reference"){println!("{l}");}}
             return Ok(());
         }
+        Some("backup-restore") => {
+            if cli.len()!=4 || cli[3]!="--yes"{return Err("Usage: hyprmc backup-restore FILENAME --yes".into());}
+            println!("Safety backup: {}",backup::restore(&cli[2])?.display());return Ok(());
+        }
         Some("backup-create") => {if cli.len()!=3{return Err("Usage: hyprmc backup-create FILE".into());} println!("{}",backup::create(std::path::Path::new(&cli[2]))?.display());return Ok(());}
         Some("backup-list") => {for p in backup::list()?{println!("{}",p.display());}return Ok(());}
         Some("backup-delete") => {if cli.len()!=4 || cli[3]!="--yes"{return Err("Usage: hyprmc backup-delete FILENAME --yes".into());}backup::delete(&cli[2])?;return Ok(());}
