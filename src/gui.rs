@@ -187,7 +187,70 @@ pub fn launch(monitors: Vec<Monitor>) {
         let footer=gtk::Box::new(gtk::Orientation::Horizontal,12);
         let status=gtk::Label::new(Some("Preview only"));
         status.set_hexpand(true); status.set_xalign(0.0);
-        footer.append(&status); footer.append(&reset); root.append(&footer);
+        let apply=gtk::Button::with_label("Apply");
+        apply.add_css_class("suggested-action");
+        footer.append(&status); footer.append(&reset); footer.append(&apply); root.append(&footer);
+        {
+            let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
+            let status=status.clone(); let root=root.clone();
+            apply.connect_clicked(move |_| {
+                use std::io::{BufRead, Write};
+                use std::process::{Command, Stdio};
+                let payload=match serde_json::to_string(&*data.borrow()) {Ok(v)=>v,Err(e)=>{status.set_text(&e.to_string());return;}};
+                let mut child=match std::env::current_exe().and_then(|exe|Command::new(exe).arg("transaction-worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()) {
+                    Ok(c)=>c,Err(e)=>{status.set_text(&e.to_string());return;}
+                };
+                let mut input=child.stdin.take().expect("piped stdin");
+                if writeln!(input,"{}",payload).is_err(){drop(input);let _=child.wait();status.set_text("Could not start transaction");return;}
+                let output=child.stdout.take().expect("piped stdout");
+                let (ready_tx,ready_rx)=std::sync::mpsc::channel();
+                let (decision_tx,decision_rx)=std::sync::mpsc::channel::<bool>();
+                let (done_tx,done_rx)=std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut line=String::new();
+                    let ready=std::io::BufReader::new(output).read_line(&mut line).is_ok() && line.trim()=="READY";
+                    if ready {
+                        let _=ready_tx.send(());
+                        if decision_rx.recv_timeout(std::time::Duration::from_secs(14)).unwrap_or(false) {let _=writeln!(input,"KEEP");}
+                    }
+                    drop(input);
+                    let result=child.wait_with_output().map(|o|if o.status.success(){Ok(())}else{Err(String::from_utf8_lossy(&o.stderr).into_owned())}).unwrap_or_else(|e|Err(e.to_string()));
+                    let _=done_tx.send(result);
+                });
+                root.set_sensitive(false); status.set_text("Applying temporary settings…");
+                let dialog=gtk::Dialog::builder().title("Keep display settings?").modal(true).build();
+                if let Some(parent)=root.root().and_then(|r|r.downcast::<gtk::Window>().ok()){dialog.set_transient_for(Some(&parent));}
+                dialog.add_button("Revert",gtk::ResponseType::Cancel);
+                dialog.add_button("Keep changes",gtk::ResponseType::Accept);
+                let countdown=gtk::Label::new(Some("Reverting automatically…"));
+                dialog.content_area().append(&countdown);
+                let decision=Rc::new(RefCell::new(Some(decision_tx)));
+                {let decision=decision.clone();dialog.connect_response(move |d,r|{if let Some(tx)=decision.borrow_mut().take(){let _=tx.send(r==gtk::ResponseType::Accept);}d.hide();});}
+                let data=data.clone();let canvas=canvas.clone();let refresh=refresh.clone();let status=status.clone();let root=root.clone();
+                let mut started=None;
+                gtk::glib::timeout_add_local(std::time::Duration::from_millis(100),move || {
+                    if let Ok(result)=done_rx.try_recv(){
+                        dialog.close();root.set_sensitive(true);
+                        match crate::backend::snapshot(){
+                            Ok(live)=>{
+                                let mut current=data.borrow_mut();
+                                for m in current.iter_mut(){if let Some(new)=live.iter().find(|n|n.name==m.name){if let Ok(v)=serde_json::to_value(new).and_then(serde_json::from_value){*m=v;}}}
+                                drop(current);refresh();canvas.queue_draw();
+                            },Err(e)=>{status.set_text(&format!("Refresh failed: {e}"));return gtk::glib::ControlFlow::Break;}
+                        }
+                        status.set_text(&match result{Ok(())=>"Runtime settings synchronized".into(),Err(e)=>e});
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                    if ready_rx.try_recv().is_ok(){started=Some(std::time::Instant::now());dialog.present();}
+                    if let Some(t)=started {
+                        let remaining=14u64.saturating_sub(t.elapsed().as_secs());
+                        countdown.set_text(&format!("Reverting automatically in {remaining} seconds"));
+                        if remaining==0 {if let Some(tx)=decision.borrow_mut().take(){let _=tx.send(false);}dialog.hide();}
+                    }
+                    gtk::glib::ControlFlow::Continue
+                });
+            });
+        }
         let stack=gtk::Stack::builder().hexpand(true).vexpand(true).transition_type(gtk::StackTransitionType::Crossfade).build();
         let scroll=gtk::ScrolledWindow::builder().child(&root).hscrollbar_policy(gtk::PolicyType::Never).build();
         stack.add_titled(&scroll,Some("displays"),"Displays");
