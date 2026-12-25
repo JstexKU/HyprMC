@@ -34,6 +34,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if cli.len()!=5 { return Err("Usage: hyprmc test-position OUTPUT X Y".into()); }
         return Ok(backend::test_position(&cli[2],cli[3].parse()?,cli[4].parse()?)?);
     }
+    if cli.get(1).map(String::as_str) == Some("transaction-worker") { return Ok(backend::transaction_worker()?); }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("inspect")) {
         let path = args.next().ok_or("Usage: hyprmc inspect <config-file>")?;
