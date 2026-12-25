@@ -176,6 +176,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         { let dragging=dragging.clone(); let canvas=canvas.clone();
           drag.connect_drag_end(move |_,_,_| { dragging.set(None); canvas.queue_draw(); }); }
         canvas.add_controller(drag);
+        let external=Rc::new(Cell::new(false));
         let baseline=Rc::new(RefCell::new(serde_json::to_string(&*monitors.borrow()).expect("serialize monitor snapshot")));
         let reset=gtk::Button::with_label("Reset preview");
         { let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
@@ -201,7 +202,8 @@ pub fn launch(monitors: Vec<Monitor>) {
         warning_bar.append(&warning_icon); warning_bar.append(&warning);
         warning_bar.set_visible(false);
         root.append(&warning_bar);
-        footer.append(&status); footer.append(&reset); footer.append(&apply); root.append(&footer);
+        let reload=gtk::Button::with_label("Refresh");
+        footer.append(&status); footer.append(&reload); footer.append(&reset); footer.append(&apply); root.append(&footer);
         {
             let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
             let baseline=baseline.clone();
@@ -278,7 +280,7 @@ pub fn launch(monitors: Vec<Monitor>) {
             });
         }
         {
-            let data=monitors.clone(); let baseline=baseline.clone();
+            let data=monitors.clone(); let baseline=baseline.clone(); let external=external.clone();
             let apply=apply.downgrade(); let reset=reset.downgrade(); let warning=warning.downgrade(); let warning_bar=warning_bar.downgrade();
             let mut last_scan=std::time::Instant::now()-std::time::Duration::from_secs(2);
             let mut conflicts=Vec::new();
@@ -290,8 +292,65 @@ pub fn launch(monitors: Vec<Monitor>) {
                     warning.set_markup(&format!("<b>Conflicting display manager: {}</b>\nPause or stop it before applying.",gtk::glib::markup_escape_text(&conflicts.join(", "))));
                 }
                 let dirty=serde_json::to_string(&*data.borrow()).map(|v|v!=*baseline.borrow()).unwrap_or(false);
-                apply.set_sensitive(dirty && conflicts.is_empty());
+                apply.set_sensitive(dirty && conflicts.is_empty() && !external.get());
                 reset.set_sensitive(dirty);
+                gtk::glib::ControlFlow::Continue
+            });
+        }
+        // Poll runtime state off the GTK thread; only adopt it when the preview is clean.
+        let (live_tx,live_rx)=std::sync::mpsc::sync_channel(1);
+        let (request_tx,request_rx)=std::sync::mpsc::sync_channel::<()>(1);
+        std::thread::spawn(move || {
+            loop {
+                let result=crate::backend::snapshot();
+                if live_tx.send(result).is_err(){break;}
+                match request_rx.recv_timeout(std::time::Duration::from_secs(2)){
+                    Ok(())|Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{},
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
+                }
+            }
+        });
+        let force=Rc::new(Cell::new(false));
+        {let data=monitors.clone();let baseline=baseline.clone();let force=force.clone();let request=request_tx.clone();
+        reload.connect_clicked(move |b|{
+            if serde_json::to_string(&*data.borrow()).ok().as_ref()==Some(&*baseline.borrow()){
+                force.set(true);let _=request.try_send(());return;
+            }
+            let dialog=gtk::MessageDialog::builder().modal(true).text("Discard preview changes?").secondary_text("Refresh will replace your preview with the current Hyprland state.").build();
+            if let Some(p)=b.root().and_then(|r|r.downcast::<gtk::Window>().ok()){dialog.set_transient_for(Some(&p));}
+            dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Refresh",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+            let force=force.clone();let request=request.clone();
+            dialog.connect_response(move |d,r|{if r==gtk::ResponseType::Accept{force.set(true);let _=request.try_send(());}d.close();});dialog.present();
+        });}
+        {
+            let data=monitors.clone();let baseline=baseline.clone();let external=external.clone();
+            let root=root.downgrade();let canvas=canvas.downgrade();let picker=picker.downgrade();let status=status.downgrade();
+            let selected=selected.clone();let dragging=dragging.clone();let refresh=refresh.clone();
+            let mut last_dirty=false;
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(200),move ||{
+                let (Some(root),Some(canvas),Some(picker),Some(status))=(root.upgrade(),canvas.upgrade(),picker.upgrade(),status.upgrade())else{return gtk::glib::ControlFlow::Break;};
+                let Ok(result)=live_rx.try_recv()else{return gtk::glib::ControlFlow::Continue;};
+                if !root.is_sensitive() || dragging.get().is_some(){return gtk::glib::ControlFlow::Continue;}
+                let live=match result{Ok(v)=>v,Err(e)=>{if force.replace(false){status.set_text(&format!("Refresh failed: {e}"));}return gtk::glib::ControlFlow::Continue;}};
+                let Ok(value)=serde_json::to_string(&live)else{return gtk::glib::ControlFlow::Continue;};
+                let dirty=serde_json::to_string(&*data.borrow()).map(|v|v!=*baseline.borrow()).unwrap_or(true);
+                let changed=value!=*baseline.borrow();
+                if dirty && changed && !force.get(){
+                    external.set(true);status.set_text("Hyprland changed externally. Refresh to discard preview before applying.");
+                }else if force.replace(false) || (!dirty && changed){
+                    let name=data.borrow().get(selected.get()).map(|m|m.name.clone());
+                    let index=live.iter().position(|m|Some(&m.name)==name.as_ref()).unwrap_or(0);
+                    *data.borrow_mut()=live;*baseline.borrow_mut()=value;
+                    external.set(false);selected.set(index);
+                    picker.remove_all();
+                    for m in data.borrow().iter(){picker.append_text(&m.name);}
+                    if !data.borrow().is_empty(){picker.set_active(Some(index as u32));}
+                    refresh();canvas.queue_draw();status.set_text("Synchronized with Hyprland");
+                }else{
+                    external.set(false);
+                    if dirty!=last_dirty{status.set_text(if dirty{"Unsaved preview changes"}else{"No changes"});}
+                }
+                last_dirty=serde_json::to_string(&*data.borrow()).map(|v|v!=*baseline.borrow()).unwrap_or(false);
                 gtk::glib::ControlFlow::Continue
             });
         }
@@ -299,6 +358,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         let scroll=gtk::ScrolledWindow::builder().child(&root).hscrollbar_policy(gtk::PolicyType::Never).build();
         stack.add_titled(&scroll,Some("displays"),"Displays");
         stack.add_titled(&configuration_workspace(),Some("configuration"),"Configuration");
+        stack.connect_visible_child_name_notify(move |s|{if s.visible_child_name().as_deref()==Some("displays"){let _=request_tx.try_send(());}});
         let sidebar=gtk::StackSidebar::new(); sidebar.set_stack(&stack); sidebar.set_width_request(165);
         let shell=gtk::Box::new(gtk::Orientation::Horizontal,0);
         shell.append(&sidebar); shell.append(&gtk::Separator::new(gtk::Orientation::Vertical)); shell.append(&stack);
