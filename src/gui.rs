@@ -15,6 +15,10 @@ pub fn launch(monitors: Vec<Monitor>) {
         heading.add_css_class("title-1");
         root.append(&heading);
         let canvas = gtk::DrawingArea::builder().content_width(720).content_height(320).hexpand(true).vexpand(true).build();
+        let selected = Rc::new(Cell::new(0usize));
+        let viewport = Rc::new(Cell::new((1.0,0.0,0.0)));
+        let dragging = Rc::new(Cell::new(None::<(usize,i32,i32,f64)>));
+        let draw_selected=selected.clone(); let draw_view=viewport.clone(); let draw_drag=dragging.clone();
         let data = monitors.clone();
         canvas.set_draw_func(move |_, cr, width, height| {
             let borrowed = data.borrow();
@@ -24,14 +28,18 @@ pub fn launch(monitors: Vec<Monitor>) {
             let top = active.iter().map(|m| m.y as f64).fold(f64::INFINITY, f64::min);
             let right = active.iter().map(|m| m.x as f64 + m.logical_size().0).fold(f64::NEG_INFINITY, f64::max);
             let bottom = active.iter().map(|m| m.y as f64 + m.logical_size().1).fold(f64::NEG_INFINITY, f64::max);
-            let s = ((width as f64 - 32.0)/(right-left)).min((height as f64-32.0)/(bottom-top));
-            if !s.is_finite() || s <= 0.0 { return; }
-            for m in active {
+            let fit = ((width as f64 - 32.0)/(right-left)).min((height as f64-32.0)/(bottom-top));
+            if !fit.is_finite() || fit <= 0.0 { return; }
+            if draw_drag.get().is_none() {
+                draw_view.set((fit,(width as f64-(right-left)*fit)/2.0-left*fit,(height as f64-(bottom-top)*fit)/2.0-top*fit));
+            }
+            let (s,ox,oy)=draw_view.get();
+            for (i,m) in borrowed.iter().enumerate().filter(|(_,m)| !m.disabled && m.scale>0.0) {
                 let (w,h) = m.logical_size();
-                let x = (width as f64-(right-left)*s)/2.0+(m.x as f64-left)*s;
-                let y = (height as f64-(bottom-top)*s)/2.0+(m.y as f64-top)*s;
+                let x = ox+m.x as f64*s;
+                let y = oy+m.y as f64*s;
                 cr.rectangle(x,y,w*s,h*s);
-                cr.set_source_rgb(0.13,0.28,0.34);
+                if i==draw_selected.get() { cr.set_source_rgb(0.13,0.38,0.45); } else { cr.set_source_rgb(0.13,0.20,0.27); }
                 let _ = cr.fill_preserve();
                 cr.set_source_rgb(0.25,0.75,0.85);
                 let _ = cr.stroke();
@@ -42,7 +50,6 @@ pub fn launch(monitors: Vec<Monitor>) {
             }
         });
         root.append(&canvas);
-        let selected = Rc::new(Cell::new(0usize));
         let picker = gtk::ComboBoxText::new();
         for m in monitors.borrow().iter() { picker.append_text(&m.name); }
         picker.set_active(Some(0));
@@ -70,8 +77,8 @@ pub fn launch(monitors: Vec<Monitor>) {
                 syncing.set(false);
             })
         };
-        { let selected=selected.clone(); let refresh=refresh.clone();
-          picker.connect_changed(move |p| { if let Some(i)=p.active() { selected.set(i as usize); refresh(); } }); }
+        { let selected=selected.clone(); let refresh=refresh.clone(); let canvas=canvas.clone();
+          picker.connect_changed(move |p| { if let Some(i)=p.active() { selected.set(i as usize); refresh(); canvas.queue_draw(); } }); }
         { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone();
           rotation.connect_changed(move |r| {
             if syncing.get() { return; }
@@ -95,11 +102,52 @@ pub fn launch(monitors: Vec<Monitor>) {
             }
           }); }
         refresh();
-        for m in monitors.borrow().iter() {
-            let label = gtk::Label::new(Some(&format!("{} — {} × {} @ {:.2} Hz · {}, {} · scale {}",m.name,m.width,m.height,m.refresh_rate,m.x,m.y,m.scale)));
-            label.set_xalign(0.0);
-            root.append(&label);
-        }
+        let drag=gtk::GestureDrag::new();
+        { let data=monitors.clone(); let viewport=viewport.clone(); let dragging=dragging.clone(); let picker=picker.clone();
+          drag.connect_drag_begin(move |_,x,y| {
+            let (s,ox,oy)=viewport.get();
+            let hit={ let data=data.borrow(); data.iter().enumerate().rev().find(|(_,m)| {
+                let (w,h)=m.logical_size(); let px=ox+m.x as f64*s; let py=oy+m.y as f64*s;
+                !m.disabled && x>=px && x<=px+w*s && y>=py && y<=py+h*s
+            }).map(|(i,m)|(i,m.x,m.y,s)) };
+            dragging.set(hit);
+            if let Some((i,_,_,_))=hit { picker.set_active(Some(i as u32)); }
+          }); }
+        { let data=monitors.clone(); let dragging=dragging.clone(); let canvas=canvas.clone();
+          drag.connect_drag_update(move |_,dx,dy| {
+            if let Some((i,x,y,s))=dragging.get() {
+                let mut data=data.borrow_mut();
+                let (w,h)=data[i].logical_size();
+                let mut nx=x as f64+dx/s; let mut ny=y as f64+dy/s;
+                let threshold=12.0/s;
+                let mut best_x=threshold; let mut best_y=threshold;
+                let (raw_x,raw_y)=(nx,ny);
+                for (j,m) in data.iter().enumerate() {
+                    if j==i || m.disabled { continue; }
+                    let (ow,oh)=m.logical_size(); let (mx,my)=(m.x as f64,m.y as f64);
+                    for target in [mx-w,mx,mx+ow-w,mx+ow] {
+                        let d=(target-raw_x).abs(); if d<best_x { best_x=d; nx=target; }
+                    }
+                    for target in [my-h,my,my+oh-h,my+oh] {
+                        let d=(target-raw_y).abs(); if d<best_y { best_y=d; ny=target; }
+                    }
+                }
+                data[i].x=nx.round() as i32; data[i].y=ny.round() as i32;
+                canvas.queue_draw();
+            }
+          }); }
+        { let dragging=dragging.clone(); let canvas=canvas.clone();
+          drag.connect_drag_end(move |_,_,_| { dragging.set(None); canvas.queue_draw(); }); }
+        canvas.add_controller(drag);
+        let reset=gtk::Button::with_label("Reset preview");
+        { let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
+          let original=serde_json::to_string(&*data.borrow()).expect("serialize monitor snapshot");
+          reset.connect_clicked(move |_| {
+            if let Ok(snapshot)=serde_json::from_str::<Vec<Monitor>>(&original) {
+                *data.borrow_mut()=snapshot; refresh(); canvas.queue_draw();
+            }
+          }); }
+        root.append(&reset);
         root.append(&gtk::Label::new(Some("Preview only — changes are not applied to Hyprland")));
         let window = gtk::ApplicationWindow::builder().application(app).title("HyprMC").default_width(800).default_height(500).child(&root).build();
         window.present();
