@@ -428,25 +428,28 @@ fn backups_page() -> gtk::Box {
     let page=gtk::Box::new(gtk::Orientation::Vertical,12);
     page.set_margin_top(16);page.set_margin_bottom(16);page.set_margin_start(20);page.set_margin_end(20);
     let status=gtk::Label::new(None);status.set_wrap(true);status.set_xalign(0.0);
-    let list=gtk::ListBox::new();list.set_selection_mode(gtk::SelectionMode::Multiple);list.add_css_class("boxed-list");
+    let list=gtk::ListBox::new();list.set_selection_mode(gtk::SelectionMode::None);list.add_css_class("boxed-list");
     let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&list).build();
     page.append(&status);page.append(&scroll);
     let paths=Rc::new(RefCell::new(Vec::<std::path::PathBuf>::new()));
+    let checks=Rc::new(RefCell::new(Vec::<gtk::CheckButton>::new()));
     let refresh:Rc<dyn Fn()> = {
-        let list=list.clone();let status=status.clone();let paths=paths.clone();
+        let list=list.clone();let status=status.clone();let paths=paths.clone();let checks=checks.clone();
         Rc::new(move ||{
             while let Some(child)=list.first_child(){list.remove(&child);}
-            paths.borrow_mut().clear();
+            paths.borrow_mut().clear();checks.borrow_mut().clear();
             match crate::backup::list(){
                 Ok(files)=>{
                     status.set_text(&format!("{} backups",files.len()));
                     for p in &files{
-                        let row=gtk::Box::new(gtk::Orientation::Vertical,4);
+                        let item=gtk::Box::new(gtk::Orientation::Horizontal,12);
+                        let check=gtk::CheckButton::new();check.set_valign(gtk::Align::Center);item.append(&check);checks.borrow_mut().push(check);
+                        let row=gtk::Box::new(gtk::Orientation::Vertical,4);row.set_hexpand(true);
                         row.set_margin_top(8);row.set_margin_bottom(8);row.set_margin_start(12);row.set_margin_end(12);
                         let name=gtk::Label::new(Some(&p.file_name().unwrap_or_default().to_string_lossy()));name.set_xalign(0.0);name.set_wrap(true);row.append(&name);
                         let source=std::fs::read(p.with_extension("bak.json")).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v|v.get("source")?.as_str().map(str::to_owned)).unwrap_or_else(||"Unknown source".into());
                         let size=std::fs::metadata(p).map(|m|format!("{} bytes",m.len())).unwrap_or_else(|_|"Unknown size".into());
-                        let detail=gtk::Label::new(Some(&format!("{source} · {size}")));detail.set_xalign(0.0);detail.set_wrap(true);detail.add_css_class("dim-label");row.append(&detail);list.append(&row);
+                        let detail=gtk::Label::new(Some(&format!("{source} · {size}")));detail.set_xalign(0.0);detail.set_wrap(true);detail.add_css_class("dim-label");row.append(&detail);item.append(&row);list.append(&item);
                     }
                     *paths.borrow_mut()=files;
                 }
@@ -456,10 +459,10 @@ fn backups_page() -> gtk::Box {
     };
     let actions=gtk::Box::new(gtk::Orientation::Horizontal,8);
     let create=gtk::Button::with_label("Create backup…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
-    let all=gtk::Button::with_label("Select all");
+    let all=gtk::Button::with_label("Select / clear all");
     for b in [&create,&reload,&all,&delete]{actions.append(b);}
     page.append(&actions);
-    {let list=list.clone();all.connect_clicked(move |_|list.select_all());}
+    {let checks=checks.clone();all.connect_clicked(move |_|{let checks=checks.borrow();let active=!checks.iter().all(|c|c.is_active());for c in checks.iter(){c.set_active(active);}});}
     {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
     {let refresh=refresh.clone();let status=status.clone();create.connect_clicked(move |b|{
         let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
@@ -475,8 +478,8 @@ fn backups_page() -> gtk::Box {
             d.destroy();
         });dialog.show();
     });}
-    {let list=list.clone();let paths=paths.clone();let refresh=refresh.clone();let status=status.clone();delete.connect_clicked(move |b|{
-        let names:Vec<String>=list.selected_rows().iter().filter_map(|r|paths.borrow().get(r.index() as usize).and_then(|p|p.file_name()?.to_str().map(str::to_owned))).collect();
+    {let checks=checks.clone();let paths=paths.clone();let refresh=refresh.clone();let status=status.clone();delete.connect_clicked(move |b|{
+        let names:Vec<String>=checks.borrow().iter().enumerate().filter(|(_,c)|c.is_active()).filter_map(|(i,_)|paths.borrow().get(i).and_then(|p|p.file_name()?.to_str().map(str::to_owned))).collect();
         if names.is_empty(){status.set_text("Select backups first");return;}
         let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
         let dialog=gtk::MessageDialog::builder().modal(true).text(format!("Delete {} selected backups?",names.len())).secondary_text("Original configuration files will not be changed.").build();
