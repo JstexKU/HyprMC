@@ -12,7 +12,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         root.set_margin_start(16);
         root.set_margin_end(16);
         let heading = gtk::Label::new(Some("Monitor arrangement"));
-        heading.add_css_class("title-1");
+        heading.add_css_class("title-2");
         root.append(&heading);
         let canvas = gtk::DrawingArea::builder().content_width(420).content_height(260).hexpand(true).vexpand(true).build();
         let selected = Rc::new(Cell::new(0usize));
@@ -21,6 +21,11 @@ pub fn launch(monitors: Vec<Monitor>) {
         let draw_selected=selected.clone(); let draw_view=viewport.clone(); let draw_drag=dragging.clone();
         let data = monitors.clone();
         canvas.set_draw_func(move |_, cr, width, height| {
+            cr.set_source_rgba(0.5,0.6,0.7,0.12);
+            cr.set_line_width(1.0);
+            for x in (0..width).step_by(24) { cr.move_to(x as f64,0.0); cr.line_to(x as f64,height as f64); }
+            for y in (0..height).step_by(24) { cr.move_to(0.0,y as f64); cr.line_to(width as f64,y as f64); }
+            let _=cr.stroke();
             let borrowed = data.borrow();
             let active: Vec<_> = borrowed.iter().filter(|m| !m.disabled && m.scale > 0.0).collect();
             if active.is_empty() { return; }
@@ -45,8 +50,16 @@ pub fn launch(monitors: Vec<Monitor>) {
                 let _ = cr.stroke();
                 cr.set_source_rgb(1.0,1.0,1.0);
                 cr.set_font_size(14.0);
-                cr.move_to(x+8.0,y+22.0);
-                let _ = cr.show_text(&m.name);
+                let _=cr.save();
+                cr.rectangle(x,y,w*s,h*s); cr.clip();
+                for (j,line) in [m.name.clone(),m.description.clone(),format!("{} × {} · {:.0} Hz",m.width,m.height,m.refresh_rate)].iter().enumerate() {
+                    cr.set_font_size(if j==0 {16.0} else {11.0});
+                    if let Ok(ext)=cr.text_extents(line) {
+                        cr.move_to(x+(w*s-ext.width())/2.0-ext.x_bearing(),y+h*s/2.0+(j as f64-1.0)*18.0);
+                        let _=cr.show_text(line);
+                    }
+                }
+                let _=cr.restore();
             }
         });
         root.append(&canvas);
@@ -60,14 +73,23 @@ pub fn launch(monitors: Vec<Monitor>) {
         add_field(&controls,1,"Orientation",&rotation);
         let modes = gtk::ComboBoxText::new();
         add_field(&controls,2,"Resolution / refresh rate",&modes);
+        let scale=gtk::SpinButton::with_range(0.5,4.0,0.05); scale.set_digits(2);
+        let pos_x=gtk::SpinButton::with_range(-100000.0,100000.0,1.0);
+        let pos_y=gtk::SpinButton::with_range(-100000.0,100000.0,1.0);
+        add_field(&controls,3,"Scale",&scale);
+        let positions=gtk::Box::new(gtk::Orientation::Horizontal,8);
+        positions.append(&gtk::Label::new(Some("X"))); positions.append(&pos_x);
+        positions.append(&gtk::Label::new(Some("Y"))); positions.append(&pos_y);
+        add_field(&controls,4,"Position",&positions);
         root.append(&controls);
         let syncing = Rc::new(Cell::new(false));
         let refresh: Rc<dyn Fn()> = {
-            let data=monitors.clone(); let selected=selected.clone(); let rotation=rotation.clone(); let modes=modes.clone(); let syncing=syncing.clone();
+            let data=monitors.clone(); let selected=selected.clone(); let rotation=rotation.clone(); let modes=modes.clone(); let syncing=syncing.clone(); let scale=scale.clone(); let pos_x=pos_x.clone(); let pos_y=pos_y.clone();
             Rc::new(move || {
                 syncing.set(true);
                 modes.remove_all();
                 if let Some(m)=data.borrow().get(selected.get()) {
+                    scale.set_value(m.scale); pos_x.set_value(m.x as f64); pos_y.set_value(m.y as f64);
                     rotation.set_active(Some(m.transform as u32));
                     let mut unique=std::collections::HashSet::new();
                     for mode in &m.available_modes {
@@ -81,7 +103,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         };
         { let selected=selected.clone(); let refresh=refresh.clone(); let canvas=canvas.clone();
           picker.connect_changed(move |p| { if let Some(i)=p.active() { selected.set(i as usize); refresh(); canvas.queue_draw(); } }); }
-        { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone();
+        { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone(); let refresh=refresh.clone();
           rotation.connect_changed(move |r| {
             if syncing.get() { return; }
             if let Some(t)=r.active() {
@@ -89,10 +111,10 @@ pub fn launch(monitors: Vec<Monitor>) {
                     let old=m.logical_size().1; m.transform=t as u8;
                     m.y+=(old-m.logical_size().1).round() as i32;
                 }
-                canvas.queue_draw();
+                refresh(); canvas.queue_draw();
             }
           }); }
-        { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone();
+        { let data=monitors.clone(); let selected=selected.clone(); let canvas=canvas.clone(); let syncing=syncing.clone(); let refresh=refresh.clone();
           modes.connect_changed(move |p| {
             if syncing.get() { return; }
             if let Some((w,h,hz))=p.active_id().and_then(|s|parse_mode(s.as_str())) {
@@ -100,9 +122,19 @@ pub fn launch(monitors: Vec<Monitor>) {
                     let old=m.logical_size().1; m.width=w; m.height=h; m.refresh_rate=hz;
                     m.y+=(old-m.logical_size().1).round() as i32;
                 }
-                canvas.queue_draw();
+                refresh(); canvas.queue_draw();
             }
           }); }
+        for (kind,spin) in [(0,scale),(1,pos_x),(2,pos_y)] {
+            let data=monitors.clone(); let selected=selected.clone(); let syncing=syncing.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
+            spin.connect_value_changed(move |spin| {
+                if syncing.get() { return; }
+                if let Some(m)=data.borrow_mut().get_mut(selected.get()) {
+                    match kind { 0=>{let old=m.logical_size().1; m.scale=spin.value(); m.y+=(old-m.logical_size().1).round() as i32;},1=>m.x=spin.value_as_int(),_=>m.y=spin.value_as_int() }
+                }
+                refresh(); canvas.queue_draw();
+            });
+        }
         refresh();
         let drag=gtk::GestureDrag::new();
         { let data=monitors.clone(); let viewport=viewport.clone(); let dragging=dragging.clone(); let picker=picker.clone();
@@ -115,7 +147,7 @@ pub fn launch(monitors: Vec<Monitor>) {
             dragging.set(hit);
             if let Some((i,_,_,_))=hit { picker.set_active(Some(i as u32)); }
           }); }
-        { let data=monitors.clone(); let dragging=dragging.clone(); let canvas=canvas.clone();
+        { let data=monitors.clone(); let dragging=dragging.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
           drag.connect_drag_update(move |_,dx,dy| {
             if let Some((i,x,y,s))=dragging.get() {
                 let mut data=data.borrow_mut();
@@ -135,7 +167,7 @@ pub fn launch(monitors: Vec<Monitor>) {
                     }
                 }
                 data[i].x=nx.round() as i32; data[i].y=ny.round() as i32;
-                canvas.queue_draw();
+                drop(data); refresh(); canvas.queue_draw();
             }
           }); }
         { let dragging=dragging.clone(); let canvas=canvas.clone();
