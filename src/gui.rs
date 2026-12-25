@@ -176,11 +176,12 @@ pub fn launch(monitors: Vec<Monitor>) {
         { let dragging=dragging.clone(); let canvas=canvas.clone();
           drag.connect_drag_end(move |_,_,_| { dragging.set(None); canvas.queue_draw(); }); }
         canvas.add_controller(drag);
+        let baseline=Rc::new(RefCell::new(serde_json::to_string(&*monitors.borrow()).expect("serialize monitor snapshot")));
         let reset=gtk::Button::with_label("Reset preview");
         { let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
-          let original=serde_json::to_string(&*data.borrow()).expect("serialize monitor snapshot");
+          let original=baseline.clone();
           reset.connect_clicked(move |_| {
-            if let Ok(snapshot)=serde_json::from_str::<Vec<Monitor>>(&original) {
+            if let Ok(snapshot)=serde_json::from_str::<Vec<Monitor>>(&original.borrow()) {
                 *data.borrow_mut()=snapshot; refresh(); canvas.queue_draw();
             }
           }); }
@@ -189,9 +190,13 @@ pub fn launch(monitors: Vec<Monitor>) {
         status.set_hexpand(true); status.set_xalign(0.0);
         let apply=gtk::Button::with_label("Apply");
         apply.add_css_class("suggested-action");
+        let warning=gtk::Label::new(None);
+        warning.set_wrap(true); warning.set_xalign(0.0); warning.add_css_class("warning");
+        root.append(&warning);
         footer.append(&status); footer.append(&reset); footer.append(&apply); root.append(&footer);
         {
             let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
+            let baseline=baseline.clone();
             let status=status.clone(); let root=root.clone();
             apply.connect_clicked(move |_| {
                 use std::io::{BufRead, Write};
@@ -224,11 +229,19 @@ pub fn launch(monitors: Vec<Monitor>) {
                 let dialog=gtk::Dialog::builder().title("Keep display settings?").modal(true).build();
                 if let Some(parent)=root.root().and_then(|r|r.downcast::<gtk::Window>().ok()){dialog.set_transient_for(Some(&parent));}
                 dialog.add_button("Revert",gtk::ResponseType::Cancel);
-                dialog.add_button("Keep changes",gtk::ResponseType::Accept);
+                let keep_button=dialog.add_button("Keep changes",gtk::ResponseType::Accept);
+                keep_button.add_css_class("suggested-action");
+                dialog.set_default_response(gtk::ResponseType::Cancel);
+                dialog.content_area().set_spacing(12);
+                dialog.content_area().set_margin_top(20);
+                dialog.content_area().set_margin_bottom(20);
+                dialog.content_area().set_margin_start(24);
+                dialog.content_area().set_margin_end(24);
                 let countdown=gtk::Label::new(Some("Reverting automatically…"));
                 dialog.content_area().append(&countdown);
                 let decision=Rc::new(RefCell::new(Some(decision_tx)));
                 {let decision=decision.clone();dialog.connect_response(move |d,r|{if let Some(tx)=decision.borrow_mut().take(){let _=tx.send(r==gtk::ResponseType::Accept);}d.hide();});}
+                let baseline=baseline.clone();
                 let data=data.clone();let canvas=canvas.clone();let refresh=refresh.clone();let status=status.clone();let root=root.clone();
                 let mut started=None;
                 gtk::glib::timeout_add_local(std::time::Duration::from_millis(100),move || {
@@ -238,6 +251,7 @@ pub fn launch(monitors: Vec<Monitor>) {
                             Ok(live)=>{
                                 let mut current=data.borrow_mut();
                                 for m in current.iter_mut(){if let Some(new)=live.iter().find(|n|n.name==m.name){if let Ok(v)=serde_json::to_value(new).and_then(serde_json::from_value){*m=v;}}}
+                                if let Ok(value)=serde_json::to_string(&*current){*baseline.borrow_mut()=value;}
                                 drop(current);refresh();canvas.queue_draw();
                             },Err(e)=>{status.set_text(&format!("Refresh failed: {e}"));return gtk::glib::ControlFlow::Break;}
                         }
@@ -252,6 +266,24 @@ pub fn launch(monitors: Vec<Monitor>) {
                     }
                     gtk::glib::ControlFlow::Continue
                 });
+            });
+        }
+        {
+            let data=monitors.clone(); let baseline=baseline.clone();
+            let apply=apply.downgrade(); let reset=reset.downgrade(); let warning=warning.downgrade();
+            let mut last_scan=std::time::Instant::now()-std::time::Duration::from_secs(2);
+            let mut conflicts=Vec::new();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(200),move || {
+                let (Some(apply),Some(reset),Some(warning))=(apply.upgrade(),reset.upgrade(),warning.upgrade()) else {return gtk::glib::ControlFlow::Break;};
+                if last_scan.elapsed()>=std::time::Duration::from_secs(1) {
+                    conflicts=crate::backend::conflicting_managers(); last_scan=std::time::Instant::now();
+                    warning.set_visible(!conflicts.is_empty());
+                    warning.set_text(&format!("Conflicting display manager: {}. Pause or stop it before applying.",conflicts.join(", ")));
+                }
+                let dirty=serde_json::to_string(&*data.borrow()).map(|v|v!=*baseline.borrow()).unwrap_or(false);
+                apply.set_sensitive(dirty && conflicts.is_empty());
+                reset.set_sensitive(dirty);
+                gtk::glib::ControlFlow::Continue
             });
         }
         let stack=gtk::Stack::builder().hexpand(true).vexpand(true).transition_type(gtk::StackTransitionType::Crossfade).build();
