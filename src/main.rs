@@ -1,7 +1,7 @@
 mod gui;
+mod backend;
 mod config;
 use serde::Deserialize;
-use std::process::Command;
 
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,9 +31,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for line in config::inspect(std::path::Path::new(&path))? { println!("{line}"); }
         return Ok(());
     }
-    let output = Command::new("hyprctl").args(["monitors","all","-j"]).output()?;
-    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned().into()); }
-    let monitors: Vec<Monitor> = serde_json::from_slice(&output.stdout)?;
+    let monitors = backend::snapshot()?;
+    if std::env::args().nth(1).as_deref() == Some("preview-rules") {
+        for m in monitors.iter().filter(|m| !m.disabled) { println!("{}", backend::lua_rule(m)?); }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("gui") {
         gui::launch(monitors);
         return Ok(());
