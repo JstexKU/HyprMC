@@ -533,14 +533,38 @@ fn backups_page() -> gtk::Box {
         })
     };
     let actions=gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).min_children_per_line(1).max_children_per_line(6).column_spacing(6).row_spacing(6).build();
+    let archive=gtk::Button::with_label("Full config archive…");
     let detected=gtk::Button::with_label("Backup monitor files…");
     let create=gtk::Button::with_label("Custom file…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
     let all=gtk::Button::with_label("Select / clear all");
     let restore=gtk::Button::with_label("Restore selected…");
-    for b in [&detected,&create,&reload,&all,&restore,&delete]{actions.insert(b,-1);}
+    for b in [&detected,&archive,&create,&reload,&all,&restore,&delete]{actions.insert(b,-1);}
     page.append(&actions);
     {let checks=checks.clone();all.connect_clicked(move |_|{let checks=checks.borrow();let active=!checks.iter().all(|c|c.is_active());for c in checks.iter(){c.set_active(active);}});}
     {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
+    {let status=status.clone();archive.connect_clicked(move |b|{
+        let root=match crate::resolver::discover(){Ok(d)=>d.root,Err(e)=>{status.set_text(&format!("Discovery failed: {e}"));return;}};
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let dialog=gtk::MessageDialog::builder().modal(true).text("Archive configuration directory?").secondary_text(format!("{}\nAll files in this directory will be archived, including hidden files. Symlinks are stored without following them. External imports are not included.",root.parent().unwrap_or(&root).display())).build();
+        if let Some(p)=parent.as_ref(){dialog.set_transient_for(Some(p));}
+        dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Create archive",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+        let status=status.clone();let button=b.clone();
+        dialog.connect_response(move |d,r|{
+            if r==gtk::ResponseType::Accept{
+                let (tx,rx)=std::sync::mpsc::channel();let root=root.clone();
+                std::thread::spawn(move ||{let _=tx.send(crate::backup::archive_config(&root));});
+                button.set_sensitive(false);status.set_text("Creating configuration archive…");
+                let button=button.clone();let status=status.clone();
+                gtk::glib::timeout_add_local(std::time::Duration::from_millis(100),move ||{
+                    match rx.try_recv(){
+                        Ok(result)=>{button.set_sensitive(true);status.set_text(&match result{Ok(p)=>format!("Archive created: {}",p.display()),Err(e)=>format!("Archive failed: {e}")});gtk::glib::ControlFlow::Break},
+                        Err(std::sync::mpsc::TryRecvError::Empty)=>gtk::glib::ControlFlow::Continue,
+                        Err(_)=>{button.set_sensitive(true);status.set_text("Archive worker disconnected");gtk::glib::ControlFlow::Break}
+                    }
+                });
+            }d.close();
+        });dialog.present();
+    });}
     {let refresh=refresh.clone();let status=status.clone();detected.connect_clicked(move |b|{
         let result=crate::resolver::discover().and_then(|d|{let mut lines=d.report()?;lines.extend(d.warnings.iter().cloned());Ok(lines)});
         let lines=match result{Ok(l)=>l,Err(e)=>{status.set_text(&format!("Discovery failed: {e}"));return;}};
