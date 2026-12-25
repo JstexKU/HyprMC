@@ -55,6 +55,9 @@ pub fn launch(monitors: Vec<Monitor>) {
                 for (j,line) in [m.name.clone(),m.description.clone(),format!("{} × {} · {:.0} Hz",m.width,m.height,m.refresh_rate)].iter().enumerate() {
                     cr.set_font_size(if j==0 {16.0} else {11.0});
                     if let Ok(ext)=cr.text_extents(line) {
+                        if ext.width()>w*s-12.0 { cr.set_font_size((11.0*(w*s-12.0)/ext.width()).max(7.0)); }
+                    }
+                    if let Ok(ext)=cr.text_extents(line) {
                         cr.move_to(x+(w*s-ext.width())/2.0-ext.x_bearing(),y+h*s/2.0+(j as f64-1.0)*18.0);
                         let _=cr.show_text(line);
                     }
@@ -223,12 +226,36 @@ fn configuration_page() -> gtk::Box {
     }
     let scan=gtk::Button::with_label("Scan");
     let bar=gtk::Box::new(gtk::Orientation::Horizontal,8); bar.append(&path); bar.append(&scan); page.append(&bar);
-    let output=gtk::TextView::new(); output.set_editable(false); output.set_monospace(true); output.set_wrap_mode(gtk::WrapMode::WordChar);
+    let output=gtk::Box::new(gtk::Orientation::Vertical,8);
+    let summary=gtk::Label::new(None); summary.set_xalign(0.0); page.append(&summary);
     let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&output).build(); page.append(&scroll);
     let refresh=move || {
         let value=path.text();
-        let report=match crate::config::inspect(std::path::Path::new(value.as_str())) { Ok(lines)=>lines.join("\n"), Err(e)=>format!("Scan failed: {e}") };
-        output.buffer().set_text(&report);
+        while let Some(child)=output.first_child() { output.remove(&child); }
+        match crate::config::inspect(std::path::Path::new(value.as_str())) {
+            Ok(lines)=>{
+                let files=lines.iter().filter(|l|l.starts_with("File:")).count();
+                let rules=lines.iter().filter(|l|l.starts_with("Monitor rule:")).count();
+                let warnings=lines.iter().filter(|l|l.starts_with("Manual inspection") || l.starts_with("Repeated reference")).count();
+                summary.set_text(&format!("{files} files · {rules} monitor rules · {warnings} warnings"));
+                for (title,prefixes) in [("Review required",vec!["Manual inspection","Repeated reference"]),("Monitor rules — discovery order",vec!["Monitor rule:"]),("Discovered files",vec!["File:"]),("Other findings",vec![])] {
+                    let entries:Vec<_>=lines.iter().filter(|l|if prefixes.is_empty(){!["Manual inspection","Repeated reference","Monitor rule:","File:"].iter().any(|p|l.starts_with(p))}else{prefixes.iter().any(|p|l.starts_with(p))}).collect();
+                    if entries.is_empty(){continue;}
+                    let heading=gtk::Label::new(Some(title)); heading.set_xalign(0.0); heading.add_css_class("heading"); output.append(&heading);
+                    let list=gtk::ListBox::new(); list.set_selection_mode(gtk::SelectionMode::None); list.add_css_class("boxed-list");
+                    for entry in entries {
+                        let row=gtk::Box::new(gtk::Orientation::Horizontal,10);
+                        row.set_margin_top(8); row.set_margin_bottom(8); row.set_margin_start(10); row.set_margin_end(10);
+                        let icon=gtk::Image::from_icon_name(if title=="Review required" {"dialog-warning-symbolic"} else {"text-x-generic-symbolic"});
+                        row.append(&icon);
+                        let label=gtk::Label::new(Some(entry)); label.set_wrap(true); label.set_wrap_mode(gtk::pango::WrapMode::WordChar); label.set_xalign(0.0); label.set_hexpand(true); label.set_selectable(true);
+                        row.append(&label); list.append(&row);
+                    }
+                    output.append(&list);
+                }
+            },
+            Err(e)=>summary.set_text(&format!("Scan failed: {e}")),
+        }
     };
     refresh(); scan.connect_clicked(move |_|refresh());
     page
