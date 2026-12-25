@@ -470,7 +470,8 @@ fn backups_page() -> gtk::Box {
     let detected=gtk::Button::with_label("Backup monitor files…");
     let create=gtk::Button::with_label("Custom file…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
     let all=gtk::Button::with_label("Select / clear all");
-    for b in [&detected,&create,&reload,&all,&delete]{actions.append(b);}
+    let restore=gtk::Button::with_label("Restore selected…");
+    for b in [&detected,&create,&reload,&all,&restore,&delete]{actions.append(b);}
     page.append(&actions);
     {let checks=checks.clone();all.connect_clicked(move |_|{let checks=checks.borrow();let active=!checks.iter().all(|c|c.is_active());for c in checks.iter(){c.set_active(active);}});}
     {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
@@ -511,6 +512,35 @@ fn backups_page() -> gtk::Box {
             }
             d.destroy();
         });dialog.show();
+    });}
+    {let checks=checks.clone();let paths=paths.clone();let refresh=refresh.clone();let status=status.clone();restore.connect_clicked(move |b|{
+        let names:Vec<String>=checks.borrow().iter().enumerate().filter(|(_,c)|c.is_active()).filter_map(|(i,_)|paths.borrow().get(i).and_then(|p|p.file_name()?.to_str().map(str::to_owned))).collect();
+        if names.is_empty(){status.set_text("Select backups first");return;}
+        let mut sources=std::collections::BTreeSet::new();
+        let mut preview=String::new();
+        for n in &names{
+            let (backup,source)=match crate::backup::restore_source(n){Ok(v)=>v,Err(e)=>{status.set_text(&format!("{n}: {e}"));return;}};
+            if !sources.insert(source.clone()){status.set_text("Select only one backup per original file");return;}
+            let current=match std::fs::read(&source){Ok(v)=>v,Err(e)=>{status.set_text(&e.to_string());return;}};
+            let saved=match std::fs::read(&backup){Ok(v)=>v,Err(e)=>{status.set_text(&e.to_string());return;}};
+            preview.push_str(&format!("{} → {}\n{}\n--- Current ---\n{}\n--- Backup ---\n{}\n\n",n,source.display(),if current==saved{"Identical"}else{"Different"},String::from_utf8_lossy(&current),String::from_utf8_lossy(&saved)));
+        }
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let dialog=gtk::Dialog::builder().title("Restore selected backups").modal(true).default_width(720).default_height(500).build();
+        if let Some(p)=parent.as_ref(){dialog.set_transient_for(Some(p));}
+        dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("Restore",gtk::ResponseType::Accept);dialog.set_default_response(gtk::ResponseType::Cancel);
+        let area=dialog.content_area();area.set_spacing(8);
+        let note=gtk::Label::new(Some("Original files will be replaced after creating safety backups. Hyprland may automatically reload. Multiple files are restored individually."));note.set_wrap(true);area.append(&note);
+        let view=gtk::TextView::new();view.set_editable(false);view.set_monospace(true);view.buffer().set_text(&preview);
+        let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&view).build();area.append(&scroll);
+        let refresh=refresh.clone();let status=status.clone();
+        dialog.connect_response(move |d,r|{
+            if r==gtk::ResponseType::Accept{
+                let mut count=0;let mut error=String::new();
+                for n in &names{match crate::backup::restore(n){Ok(_)=>count+=1,Err(e)=>{error=format!("{n}: {e}");break;}}}
+                refresh();status.set_text(&format!("Restored {count}/{} files. {error}",names.len()));
+            }d.close();
+        });dialog.present();
     });}
     {let checks=checks.clone();let paths=paths.clone();let refresh=refresh.clone();let status=status.clone();delete.connect_clicked(move |b|{
         let names:Vec<String>=checks.borrow().iter().enumerate().filter(|(_,c)|c.is_active()).filter_map(|(i,_)|paths.borrow().get(i).and_then(|p|p.file_name()?.to_str().map(str::to_owned))).collect();
