@@ -52,3 +52,43 @@ pub(crate) fn delete(name: &str) -> io::Result<()> {
     fs::remove_file(&path)?;
     match fs::remove_file(path.with_extension("bak.json")){Ok(())=>Ok(()),Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),Err(e)=>Err(e)}
 }
+
+pub(crate) fn restore_source(name:&str)->io::Result<(PathBuf,PathBuf)>{
+    let p=Path::new(name);
+    if p.file_name().and_then(|n|n.to_str())!=Some(name) || p.extension().is_none_or(|x|x!="bak"){return Err(io::Error::other("Expected backup filename only"));}
+    let backup=directory()?.join(p);
+    let meta=backup.with_extension("bak.json");
+    for p in [&backup,&meta]{if !fs::symlink_metadata(p)?.is_file(){return Err(io::Error::other("Expected regular backup and metadata"));}}
+    let v:serde_json::Value=serde_json::from_slice(&fs::read(meta)?).map_err(io::Error::other)?;
+    let source=PathBuf::from(v.get("source").and_then(|v|v.as_str()).ok_or_else(||io::Error::other("Missing source path"))?);
+    if !source.is_absolute() || source.canonicalize()?!=source || !fs::symlink_metadata(&source)?.is_file(){return Err(io::Error::other("Original must be an existing regular file at its recorded path"));}
+    if source.starts_with(directory()?.canonicalize()?){return Err(io::Error::other("Cannot restore into backup store"));}
+    Ok((backup,source))
+}
+pub(crate) fn restore(name:&str)->io::Result<PathBuf>{
+    use std::os::unix::fs::PermissionsExt;
+    let (backup,source)=restore_source(name)?;
+    let data=fs::read(backup)?;
+    let original=fs::read(&source)?;
+    let mode=fs::metadata(&source)?.permissions().mode() & 0o777;
+    let safety=create(&source)?;
+    if fs::read(&safety)?!=original{return Err(io::Error::other("Original changed during backup; restore cancelled"));}
+    let parent=source.parent().ok_or_else(||io::Error::other("Missing parent"))?;
+    for i in 0..1000{
+        let temp=parent.join(format!(".hyprmc-restore-{}-{i}.tmp",std::process::id()));
+        let mut file=match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp){
+            Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e)
+        };
+        let result=(||->io::Result<()>{
+            file.write_all(&data)?;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+            file.sync_all()?;
+            if source.canonicalize()?!=source || fs::read(&source)?!=original{return Err(io::Error::other("Original changed; restore cancelled"));}
+            fs::rename(&temp,&source)?;
+            Ok(())
+        })();
+        if let Err(e)=result{let _=fs::remove_file(&temp);return Err(e);}
+        return Ok(safety);
+    }
+    Err(io::Error::other("Temporary file collision"))
+}
