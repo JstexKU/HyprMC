@@ -1,3 +1,4 @@
+mod gui;
 mod config;
 use serde::Deserialize;
 use std::process::Command;
@@ -33,6 +34,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new("hyprctl").args(["monitors","all","-j"]).output()?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned().into()); }
     let monitors: Vec<Monitor> = serde_json::from_slice(&output.stdout)?;
+    if std::env::args().nth(1).as_deref() == Some("gui") {
+        gui::launch(monitors);
+        return Ok(());
+    }
     for m in monitors {
         let (w,h) = m.logical_size();
         println!("{} — {}: {}x{} @ {:.3} Hz; position {},{}; logical {:.0}x{:.0}; transform {}; disabled {}", m.name,m.description,m.width,m.height,m.refresh_rate,m.x,m.y,w,h,m.transform,m.disabled);
