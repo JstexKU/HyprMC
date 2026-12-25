@@ -14,7 +14,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         let heading = gtk::Label::new(Some("Monitor arrangement"));
         heading.add_css_class("title-1");
         root.append(&heading);
-        let canvas = gtk::DrawingArea::builder().content_width(720).content_height(320).hexpand(true).vexpand(true).build();
+        let canvas = gtk::DrawingArea::builder().content_width(420).content_height(260).hexpand(true).vexpand(true).build();
         let selected = Rc::new(Cell::new(0usize));
         let viewport = Rc::new(Cell::new((1.0,0.0,0.0)));
         let dragging = Rc::new(Cell::new(None::<(usize,i32,i32,f64)>));
@@ -53,12 +53,14 @@ pub fn launch(monitors: Vec<Monitor>) {
         let picker = gtk::ComboBoxText::new();
         for m in monitors.borrow().iter() { picker.append_text(&m.name); }
         picker.set_active(Some(0));
-        root.append(&picker);
+        let controls=gtk::Grid::builder().column_spacing(20).row_spacing(8).hexpand(true).build();
+        add_field(&controls,0,"Display",&picker);
         let rotation = gtk::ComboBoxText::new();
         for name in ["0°","90°","180°","270°","Flipped","Flipped 90°","Flipped 180°","Flipped 270°"] { rotation.append_text(name); }
-        root.append(&rotation);
+        add_field(&controls,1,"Orientation",&rotation);
         let modes = gtk::ComboBoxText::new();
-        root.append(&modes);
+        add_field(&controls,2,"Resolution / refresh rate",&modes);
+        root.append(&controls);
         let syncing = Rc::new(Cell::new(false));
         let refresh: Rc<dyn Fn()> = {
             let data=monitors.clone(); let selected=selected.clone(); let rotation=rotation.clone(); let modes=modes.clone(); let syncing=syncing.clone();
@@ -147,9 +149,18 @@ pub fn launch(monitors: Vec<Monitor>) {
                 *data.borrow_mut()=snapshot; refresh(); canvas.queue_draw();
             }
           }); }
-        root.append(&reset);
-        root.append(&gtk::Label::new(Some("Preview only — changes are not applied to Hyprland")));
-        let window = gtk::ApplicationWindow::builder().application(app).title("HyprMC").default_width(800).default_height(500).child(&root).build();
+        let footer=gtk::Box::new(gtk::Orientation::Horizontal,12);
+        let status=gtk::Label::new(Some("Preview only"));
+        status.set_hexpand(true); status.set_xalign(0.0);
+        footer.append(&status); footer.append(&reset); root.append(&footer);
+        let stack=gtk::Stack::builder().hexpand(true).vexpand(true).transition_type(gtk::StackTransitionType::Crossfade).build();
+        let scroll=gtk::ScrolledWindow::builder().child(&root).hscrollbar_policy(gtk::PolicyType::Never).build();
+        stack.add_titled(&scroll,Some("displays"),"Displays");
+        stack.add_titled(&configuration_page(),Some("configuration"),"Configuration");
+        let sidebar=gtk::StackSidebar::new(); sidebar.set_stack(&stack); sidebar.set_width_request(165);
+        let shell=gtk::Box::new(gtk::Orientation::Horizontal,0);
+        shell.append(&sidebar); shell.append(&gtk::Separator::new(gtk::Orientation::Vertical)); shell.append(&stack);
+        let window = gtk::ApplicationWindow::builder().application(app).title("HyprMC").default_width(940).default_height(640).child(&shell).build();
         window.present();
     });
     app.run_with_args::<&str>(&[]);
@@ -159,4 +170,34 @@ fn parse_mode(s: &str) -> Option<(u32,u32,f64)> {
     let (size,hz)=s.split_once('@')?;
     let (w,h)=size.split_once('x')?;
     Some((w.parse().ok()?,h.parse().ok()?,hz.trim_end_matches("Hz").parse().ok()?))
+}
+
+fn add_field(grid: &gtk::Grid, row: i32, title: &str, widget: &impl IsA<gtk::Widget>) {
+    let label=gtk::Label::new(Some(title)); label.set_xalign(0.0);
+    widget.set_hexpand(true);
+    grid.attach(&label,0,row,1,1); grid.attach(widget,1,row,1,1);
+}
+
+fn configuration_page() -> gtk::Box {
+    let page=gtk::Box::new(gtk::Orientation::Vertical,12);
+    page.set_margin_top(20); page.set_margin_bottom(20); page.set_margin_start(20); page.set_margin_end(20);
+    let heading=gtk::Label::new(Some("Configuration inspector")); heading.add_css_class("title-1"); heading.set_xalign(0.0); page.append(&heading);
+    let note=gtk::Label::new(Some("Read-only scan. Default path is a candidate, not a verified active configuration.")); note.set_wrap(true); note.set_xalign(0.0); page.append(&note);
+    let path=gtk::Entry::new(); path.set_hexpand(true);
+    let base=std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(||std::env::var_os("HOME").map(|h|std::path::PathBuf::from(h).join(".config")));
+    if let Some(base)=base {
+        let lua=base.join("hypr/hyprland.lua"); let conf=base.join("hypr/hyprland.conf");
+        path.set_text(if lua.exists() {lua.to_str().unwrap_or("")} else {conf.to_str().unwrap_or("")});
+    }
+    let scan=gtk::Button::with_label("Scan");
+    let bar=gtk::Box::new(gtk::Orientation::Horizontal,8); bar.append(&path); bar.append(&scan); page.append(&bar);
+    let output=gtk::TextView::new(); output.set_editable(false); output.set_monospace(true); output.set_wrap_mode(gtk::WrapMode::WordChar);
+    let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&output).build(); page.append(&scroll);
+    let refresh=move || {
+        let value=path.text();
+        let report=match crate::config::inspect(std::path::Path::new(value.as_str())) { Ok(lines)=>lines.join("\n"), Err(e)=>format!("Scan failed: {e}") };
+        output.buffer().set_text(&report);
+    };
+    refresh(); scan.connect_clicked(move |_|refresh());
+    page
 }
