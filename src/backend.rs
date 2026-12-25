@@ -79,3 +79,43 @@ mod tests {
         assert!(lua_rule(&m).is_err());
     }
 }
+
+ // Worker owns the transaction; EOF (including GUI crash) means revert.
+pub(crate) fn transaction_worker() -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let stdin=std::io::stdin();
+    let mut lines=stdin.lock().lines();
+    let payload=lines.next().ok_or("Missing transaction")?.map_err(|e|e.to_string())?;
+    let desired: Vec<Monitor>=serde_json::from_str(&payload).map_err(|e|e.to_string())?;
+    let live=snapshot()?;
+    let mut rules=Vec::new();
+    for m in desired.iter().filter(|m| !m.disabled) {
+        let old=live.iter().find(|o|o.name==m.name && o.description==m.description && !o.disabled).ok_or("Output changed")?;
+        if (old.x,old.y,old.width,old.height,old.transform)==(m.x,m.y,m.width,m.height,m.transform) && (old.scale-m.scale).abs()<0.001 && (old.refresh_rate-m.refresh_rate).abs()<0.02 {continue;}
+        let mut candidate: Monitor=serde_json::from_str(&serde_json::to_string(m).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        candidate.available_modes=old.available_modes.clone();
+        rules.push((lua_rule(old)?,lua_rule(&candidate)?));
+    }
+    if rules.is_empty() {return Ok(());}
+    let mut applied=Ok(());
+    for (_,new) in &rules { if let Err(e)=eval(new) {applied=Err(e);break;} }
+    let keep=if applied.is_ok() {
+        println!("READY");
+        let _=std::io::stdout().flush();
+        let (tx,rx)=std::sync::mpsc::channel();
+        // Read confirmation on a separate thread so the deadline is independent.
+        drop(lines);
+        std::thread::spawn(move || {
+            let mut line=String::new();
+            let _=std::io::stdin().read_line(&mut line);
+            let _=tx.send(line.trim()=="KEEP");
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap_or(false)
+    } else {false};
+    if !keep {
+        let mut errors=Vec::new();
+        for (old,_) in rules.iter().rev() {if let Err(e)=eval(old){errors.push(e);}}
+        if !errors.is_empty(){return Err(format!("ROLLBACK FAILED: {}",errors.join("; ")));}
+    }
+    applied
+}
