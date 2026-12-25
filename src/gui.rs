@@ -459,7 +459,7 @@ fn configuration_workspace() -> gtk::Box {
     let export=gtk::Box::new(gtk::Orientation::Vertical,12);
     export.set_margin_top(16); export.set_margin_bottom(16);
     export.set_margin_start(20); export.set_margin_end(20);
-    let note=gtk::Label::new(Some("Read-only export of current Hyprland geometry. Additional monitor options are not included."));
+    let note=gtk::Label::new(Some("Export current Hyprland geometry to a new file. Additional monitor options are not included. Existing files and configuration imports are not changed."));
     note.set_wrap(true); note.set_xalign(0.0); export.append(&note);
     let format=gtk::ComboBoxText::new();
     format.append(Some("lua"),"Lua (.lua)"); format.append(Some("conf"),"Legacy (.conf)");
@@ -476,13 +476,14 @@ fn configuration_workspace() -> gtk::Box {
     let actions=gtk::Box::new(gtk::Orientation::Horizontal,8); actions.set_halign(gtk::Align::End);
     let refresh_button=gtk::Button::with_label("Refresh");
     let copy=gtk::Button::with_label("Copy");
-    actions.append(&refresh_button); actions.append(&copy); export.append(&actions);
+    let save=gtk::Button::with_label("Save as…");save.set_sensitive(false);
+    actions.append(&refresh_button); actions.append(&copy); actions.append(&save); export.append(&actions);
     let refresh:Rc<dyn Fn()> = {
-        let format=format.clone(); let buffer=buffer.clone(); let status=status.clone(); let copy=copy.clone();
+        let format=format.clone(); let buffer=buffer.clone(); let status=status.clone(); let copy=copy.clone(); let save=save.clone();
         Rc::new(move || {
             match crate::backend::snapshot().and_then(|m|crate::backend::render_config(&m,format.active_id().as_deref().unwrap_or("lua"))) {
-                Ok(value)=>{buffer.set_text(&value);status.set_text("Current runtime geometry");copy.set_sensitive(true);}
-                Err(e)=>{buffer.set_text("");status.set_text(&e);copy.set_sensitive(false);}
+                Ok(value)=>{buffer.set_text(&value);status.set_text("Current runtime geometry");copy.set_sensitive(true);save.set_sensitive(true);}
+                Err(e)=>{buffer.set_text("");status.set_text(&e);copy.set_sensitive(false);save.set_sensitive(false);}
             }
         })
     };
@@ -491,6 +492,22 @@ fn configuration_workspace() -> gtk::Box {
     {let buffer=buffer.clone();let status=status.clone();copy.connect_clicked(move |button|{
         let text=buffer.text(&buffer.start_iter(),&buffer.end_iter(),false);
         button.clipboard().set_text(text.as_str());status.set_text("Copied configuration");
+    });}
+    {let buffer=buffer.clone();let format=format.clone();let status=status.clone();save.connect_clicked(move |b|{
+        let content=buffer.text(&buffer.start_iter(),&buffer.end_iter(),false).to_string();
+        let kind=format.active_id().map(|s|s.to_string()).unwrap_or_else(||"lua".into());
+        let parent=b.root().and_then(|r|r.downcast::<gtk::Window>().ok());
+        let dialog=gtk::FileChooserNative::new(Some("Save monitor configuration as new file"),parent.as_ref(),gtk::FileChooserAction::Save,Some("Save"),Some("Cancel"));
+        dialog.set_current_name(&format!("hyprmc-monitors.{kind}"));
+        let status=status.clone();
+        dialog.connect_response(move |d,r|{
+            if r==gtk::ResponseType::Accept{
+                match d.file().and_then(|f|f.path()){
+                    Some(p)=>status.set_text(&match crate::backup::save_export(&p,&kind,&content){Ok(())=>format!("Saved {} — not automatically imported",p.display()),Err(e)=>format!("Save failed: {e}")}),
+                    None=>status.set_text("Choose a local file"),
+                }
+            }d.destroy();
+        });dialog.show();
     });}
     stack.add_titled(&export,Some("export"),"Export");
     {let refresh=refresh.clone();stack.connect_visible_child_name_notify(move |s| {
