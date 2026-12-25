@@ -14,7 +14,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         let heading = gtk::Label::new(Some("Monitor arrangement"));
         heading.add_css_class("title-2");
         root.append(&heading);
-        let canvas = gtk::DrawingArea::builder().content_width(420).content_height(260).hexpand(true).vexpand(true).build();
+        let canvas = gtk::DrawingArea::builder().content_width(240).content_height(200).hexpand(true).vexpand(true).build();
         let selected = Rc::new(Cell::new(0usize));
         let viewport = Rc::new(Cell::new((1.0,0.0,0.0)));
         let dragging = Rc::new(Cell::new(None::<(usize,i32,i32,f64)>));
@@ -69,7 +69,7 @@ pub fn launch(monitors: Vec<Monitor>) {
         let picker = gtk::ComboBoxText::new();
         for m in monitors.borrow().iter() { picker.append_text(&m.name); }
         picker.set_active(Some(0));
-        let controls=gtk::Grid::builder().column_spacing(20).row_spacing(8).hexpand(true).build();
+        let controls=gtk::Grid::builder().column_spacing(12).row_spacing(8).hexpand(true).build();
         add_field(&controls,0,"Display",&picker);
         let rotation = gtk::ComboBoxText::new();
         for name in ["0°","90°","180°","270°","Flipped","Flipped 90°","Flipped 180°","Flipped 270°"] { rotation.append_text(name); }
@@ -80,9 +80,8 @@ pub fn launch(monitors: Vec<Monitor>) {
         let pos_x=gtk::SpinButton::with_range(-100000.0,100000.0,1.0);
         let pos_y=gtk::SpinButton::with_range(-100000.0,100000.0,1.0);
         add_field(&controls,3,"Scale",&scale);
-        let positions=gtk::Box::new(gtk::Orientation::Horizontal,8);
-        positions.append(&gtk::Label::new(Some("X"))); positions.append(&pos_x);
-        positions.append(&gtk::Label::new(Some("Y"))); positions.append(&pos_y);
+        let positions=gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(2).min_children_per_line(1).column_spacing(8).row_spacing(4).build();
+        for (label,spin) in [("X",&pos_x),("Y",&pos_y)]{let pair=gtk::Box::new(gtk::Orientation::Horizontal,4);pair.append(&gtk::Label::new(Some(label)));pair.append(spin);positions.insert(&pair,-1);}
         add_field(&controls,4,"Position",&positions);
         root.append(&controls);
         let syncing = Rc::new(Cell::new(false));
@@ -186,9 +185,9 @@ pub fn launch(monitors: Vec<Monitor>) {
                 *data.borrow_mut()=snapshot; refresh(); canvas.queue_draw();
             }
           }); }
-        let footer=gtk::Box::new(gtk::Orientation::Horizontal,12);
+        let footer=gtk::Box::new(gtk::Orientation::Vertical,8);
         let status=gtk::Label::new(Some("Preview only"));
-        status.set_hexpand(true); status.set_xalign(0.0);
+        status.set_hexpand(true); status.set_xalign(0.0); status.set_wrap(true);
         let apply=gtk::Button::with_label("Apply");
         apply.add_css_class("suggested-action");
         let warning=gtk::Label::new(None);
@@ -203,7 +202,10 @@ pub fn launch(monitors: Vec<Monitor>) {
         warning_bar.set_visible(false);
         root.append(&warning_bar);
         let reload=gtk::Button::with_label("Refresh");
-        footer.append(&status); footer.append(&reload); footer.append(&reset); footer.append(&apply); root.append(&footer);
+        footer.append(&status);
+        let footer_actions=gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(3).min_children_per_line(1).column_spacing(8).row_spacing(4).homogeneous(false).build();
+        for b in [&reload,&reset,&apply]{footer_actions.insert(b,-1);}
+        footer.append(&footer_actions); root.append(&footer);
         {
             let data=monitors.clone(); let canvas=canvas.clone(); let refresh=refresh.clone();
             let baseline=baseline.clone();
@@ -355,13 +357,17 @@ pub fn launch(monitors: Vec<Monitor>) {
             });
         }
         let stack=gtk::Stack::builder().hexpand(true).vexpand(true).transition_type(gtk::StackTransitionType::Crossfade).build();
-        let scroll=gtk::ScrolledWindow::builder().child(&root).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let scroll=gtk::ScrolledWindow::builder().child(&root).hscrollbar_policy(gtk::PolicyType::Automatic).build();
         stack.add_titled(&scroll,Some("displays"),"Displays");
         stack.add_titled(&configuration_workspace(),Some("configuration"),"Configuration");
         stack.connect_visible_child_name_notify(move |s|{if s.visible_child_name().as_deref()==Some("displays"){let _=request_tx.try_send(());}});
-        let sidebar=gtk::StackSidebar::new(); sidebar.set_stack(&stack); sidebar.set_width_request(165);
-        let shell=gtk::Box::new(gtk::Orientation::Horizontal,0);
-        shell.append(&sidebar); shell.append(&gtk::Separator::new(gtk::Orientation::Vertical)); shell.append(&stack);
+        let sidebar=gtk::StackSidebar::new(); sidebar.set_stack(&stack); sidebar.set_width_request(150);
+        let top=gtk::StackSwitcher::new();top.set_stack(Some(&stack));top.set_halign(gtk::Align::Center);top.set_margin_top(6);top.set_margin_bottom(6);top.set_visible(false);
+        let shell=gtk::Box::new(gtk::Orientation::Vertical,0);
+        let body=gtk::Box::new(gtk::Orientation::Horizontal,0);let separator=gtk::Separator::new(gtk::Orientation::Vertical);
+        body.append(&sidebar);body.append(&separator);body.append(&stack);shell.append(&top);shell.append(&body);
+        {let shell=shell.downgrade();let sidebar=sidebar.downgrade();let top=top.downgrade();let separator=separator.downgrade();
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(150),move ||{let (Some(shell),Some(sidebar),Some(top),Some(separator))=(shell.upgrade(),sidebar.upgrade(),top.upgrade(),separator.upgrade())else{return gtk::glib::ControlFlow::Break;};let compact=shell.width()<1100;sidebar.set_visible(!compact);separator.set_visible(!compact);top.set_visible(compact);gtk::glib::ControlFlow::Continue});}
         let window = gtk::ApplicationWindow::builder().application(app).title("HyprMC").default_width(940).default_height(640).child(&shell).build();
         window.present();
     });
@@ -375,7 +381,7 @@ fn parse_mode(s: &str) -> Option<(u32,u32,f64)> {
 }
 
 fn add_field(grid: &gtk::Grid, row: i32, title: &str, widget: &impl IsA<gtk::Widget>) {
-    let label=gtk::Label::new(Some(title)); label.set_xalign(0.0);
+    let label=gtk::Label::new(Some(title)); label.set_xalign(0.0); label.set_wrap(true); label.set_max_width_chars(16);
     widget.set_hexpand(true);
     grid.attach(&label,0,row,1,1); grid.attach(widget,1,row,1,1);
 }
@@ -396,7 +402,7 @@ fn configuration_page() -> gtk::Box {
     let detect=gtk::Button::with_label("Detect");
     let bar=gtk::Box::new(gtk::Orientation::Horizontal,8); bar.append(&path); bar.append(&scan); bar.append(&detect); page.append(&bar);
     let output=gtk::Box::new(gtk::Orientation::Vertical,8);
-    let summary=gtk::Label::new(None); summary.set_xalign(0.0); page.append(&summary);
+    let summary=gtk::Label::new(None); summary.set_xalign(0.0); summary.set_wrap(true); page.append(&summary);
     let scroll=gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&output).build(); page.append(&scroll);
     let refresh:Rc<dyn Fn()> = {let path=path.clone(); Rc::new(move || {
         let value=path.text();
@@ -515,10 +521,10 @@ fn backups_page() -> gtk::Box {
                         let check=gtk::CheckButton::new();check.set_valign(gtk::Align::Center);item.append(&check);checks.borrow_mut().push(check);
                         let row=gtk::Box::new(gtk::Orientation::Vertical,4);row.set_hexpand(true);
                         row.set_margin_top(8);row.set_margin_bottom(8);row.set_margin_start(12);row.set_margin_end(12);
-                        let name=gtk::Label::new(Some(&p.file_name().unwrap_or_default().to_string_lossy()));name.set_xalign(0.0);name.set_wrap(true);row.append(&name);
+                        let name=gtk::Label::new(Some(&p.file_name().unwrap_or_default().to_string_lossy()));name.set_xalign(0.0);name.set_wrap(true);name.set_wrap_mode(gtk::pango::WrapMode::WordChar);name.set_max_width_chars(45);row.append(&name);
                         let source=std::fs::read(p.with_extension("bak.json")).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v|v.get("source")?.as_str().map(str::to_owned)).unwrap_or_else(||"Unknown source".into());
                         let size=std::fs::metadata(p).map(|m|format!("{} bytes",m.len())).unwrap_or_else(|_|"Unknown size".into());
-                        let detail=gtk::Label::new(Some(&format!("{source} · {size}")));detail.set_xalign(0.0);detail.set_wrap(true);detail.add_css_class("dim-label");row.append(&detail);item.append(&row);list.append(&item);
+                        let detail=gtk::Label::new(Some(&format!("{source} · {size}")));detail.set_xalign(0.0);detail.set_wrap(true);detail.set_wrap_mode(gtk::pango::WrapMode::WordChar);detail.set_max_width_chars(45);detail.add_css_class("dim-label");row.append(&detail);item.append(&row);list.append(&item);
                     }
                     *paths.borrow_mut()=files;
                 }
@@ -526,12 +532,12 @@ fn backups_page() -> gtk::Box {
             }
         })
     };
-    let actions=gtk::Box::new(gtk::Orientation::Horizontal,8);
+    let actions=gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).min_children_per_line(1).max_children_per_line(6).column_spacing(6).row_spacing(6).build();
     let detected=gtk::Button::with_label("Backup monitor files…");
     let create=gtk::Button::with_label("Custom file…");let reload=gtk::Button::with_label("Refresh");let delete=gtk::Button::with_label("Delete selected…");delete.add_css_class("destructive-action");
     let all=gtk::Button::with_label("Select / clear all");
     let restore=gtk::Button::with_label("Restore selected…");
-    for b in [&detected,&create,&reload,&all,&restore,&delete]{actions.append(b);}
+    for b in [&detected,&create,&reload,&all,&restore,&delete]{actions.insert(b,-1);}
     page.append(&actions);
     {let checks=checks.clone();all.connect_clicked(move |_|{let checks=checks.borrow();let active=!checks.iter().all(|c|c.is_active());for c in checks.iter(){c.set_active(active);}});}
     {let refresh=refresh.clone();reload.connect_clicked(move |_|refresh());}
