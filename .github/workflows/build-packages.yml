@@ -1,0 +1,121 @@
+name: Build packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    name: Arch Linux x86_64
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm
+          pacman -S --needed --noconfirm base-devel git rust gtk4
+          useradd -m builder
+
+      - uses: actions/checkout@v4
+
+      - name: Build package
+        run: |
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          cd packaging/arch
+          runuser -u builder -- makepkg --nodeps
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hyprmc-arch-x86_64
+          path: packaging/arch/*.pkg.tar.zst
+          if-no-files-found: error
+
+  debian:
+    name: Debian ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container: debian:13
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y build-essential pkg-config libgtk-4-dev curl ca-certificates git
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install packaging tool
+        run: cargo install cargo-deb --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: cargo deb --no-build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hyprmc-debian-${{ matrix.arch }}
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  fedora:
+    name: Fedora ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container: fedora:43
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y gcc gcc-c++ gtk4-devel pkgconf-pkg-config curl git rpm
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install packaging tool
+        run: cargo install cargo-generate-rpm --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: cargo generate-rpm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hyprmc-fedora-${{ matrix.arch }}
+          path: target/generate-rpm/*.rpm
+          if-no-files-found: error
+

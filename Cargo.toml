@@ -2,9 +2,51 @@
 name = "hyprmc"
 version = "0.1.0-alpha.1"
 edition = "2021"
+description = "Monitor and configuration manager for Hyprland"
+license = "GPL-3.0-only"
+repository = "https://github.com/JstexKU/HyprMC"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 gtk = { package = "gtk4", version = "0.10" }
+
+[package.metadata.deb]
+name = "hyprmc"
+maintainer = "JstexKU"
+copyright = "2026, JstexKU"
+license-file = ["LICENSE", "0"]
+extended-description = """Monitor and configuration manager for Hyprland."""
+section = "utils"
+priority = "optional"
+depends = "$auto, hyprland, coreutils, tar, gzip"
+assets = [
+    ["target/release/hyprmc", "usr/bin/", "755"],
+    ["packaging/hyprmc.desktop", "usr/share/applications/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "hyprmc"
+version = "0.1.0~alpha.1"
+release = "1"
+summary = "Monitor and configuration manager for Hyprland"
+license = "GPL-3.0-only"
+url = "https://github.com/JstexKU/HyprMC"
+assets = [
+    { source = "target/release/hyprmc", dest = "/usr/bin/hyprmc", mode = "755" },
+    { source = "packaging/hyprmc.desktop", dest = "/usr/share/applications/hyprmc.desktop", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/hyprmc/LICENSE", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+gtk4 = "*"
+glib2 = "*"
+cairo = "*"
+glibc = "*"
+libgcc = "*"
+hyprland = "*"
+coreutils = "*"
+tar = "*"
+gzip = "*"
+
