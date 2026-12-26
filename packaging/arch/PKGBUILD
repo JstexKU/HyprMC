@@ -1,0 +1,50 @@
+# Maintainer: JstexKU
+
+pkgname=hyprmc
+pkgver=0.1.0alpha.1
+pkgrel=1
+pkgdesc="Monitor and configuration manager for Hyprland"
+arch=("x86_64" "aarch64")
+url="https://github.com/JstexKU/HyprMC"
+license=("GPL-3.0-only")
+
+depends=(
+    "gtk4"
+    "glib2"
+    "cairo"
+    "glibc"
+    "gcc-libs"
+    "hyprland"
+    "coreutils"
+    "tar"
+    "gzip"
+)
+
+makedepends=(
+    "cargo"
+    "rust"
+    "pkgconf"
+)
+
+build() {
+    cd "$startdir/../.."
+    cargo build --release --locked --target-dir "$srcdir/target"
+}
+
+check() {
+    cd "$startdir/../.."
+    cargo test --locked --target-dir "$srcdir/target"
+}
+
+package() {
+    cd "$startdir/../.."
+
+    install -Dm755 "$srcdir/target/release/hyprmc" \
+        "$pkgdir/usr/bin/hyprmc"
+
+    install -Dm644 packaging/hyprmc.desktop \
+        "$pkgdir/usr/share/applications/hyprmc.desktop"
+
+    install -Dm644 LICENSE \
+        "$pkgdir/usr/share/licenses/hyprmc/LICENSE"
+}

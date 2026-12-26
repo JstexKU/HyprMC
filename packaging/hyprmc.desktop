@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=HyprMC
+Comment=Monitor and configuration manager for Hyprland
+Exec=hyprmc gui
+Icon=video-display
+Terminal=false
+Type=Application
+Categories=Settings;HardwareSettings;
+Keywords=Hyprland;Monitor;Display;Wayland;
